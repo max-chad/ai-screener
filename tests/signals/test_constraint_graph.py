@@ -492,3 +492,72 @@ def test_constraint_graph_materializer_requires_executable_book_prices() -> None
     assert artifact["source_row_count"] == 0
     assert artifact["skipped_token_count"] == 2
     assert artifact["skip_reason_counts"] == {"non_executable_book": 2}
+
+
+def test_constraint_graph_materializer_does_not_mint_rules_source_from_rules_text() -> None:
+    artifact = materialize_polymarket_constraint_graph_source_rows(
+        cycle_id=303,
+        bundles=[
+            {
+                "market": {
+                    "id": "market-a",
+                    "event_id": "event-a",
+                    "event_slug": "event-a-slug",
+                    "outcomes": ["Yes", "No"],
+                    "clob_token_ids": ["token-yes", "token-no"],
+                    "rules_text": "This market resolves according to a public official source.",
+                },
+                "token_data": {
+                    "token-yes": {"book": {"bids": [{"price": "0.40", "size": "10"}], "asks": [{"price": "0.41", "size": "10"}]}},
+                    "token-no": {"book": {"bids": [{"price": "0.55", "size": "10"}], "asks": [{"price": "0.56", "size": "10"}]}},
+                },
+            }
+        ],
+    )
+
+    assert artifact["source_row_count"] == 2
+    assert artifact["rules_source_status_counts"] == {"missing_named_resolution_source": 2}
+    first = artifact["rows"][0]
+    assert first["rules_source"] == ""
+    assert first["rules_source_status"] == "missing_named_resolution_source"
+    assert first["rules_text_available"] is True
+    assert first["rules_text_excerpt"] == "This market resolves according to a public official source."
+    assert first["paper_execution_authorized"] is False
+    assert first["live_execution_authorized"] is False
+
+
+def test_constraint_graph_blocked_rows_include_fail_closed_rules_source_diagnostics() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=304,
+        rows=[
+            _row(
+                event_id="event-a",
+                market_id="market-a",
+                outcome_id="Yes",
+                best_bid=0.45,
+                best_ask=0.46,
+                relation_group="event-a-slug",
+                rules_source="",
+            )
+            | {"rules_source_status": "missing_named_resolution_source", "rules_text_available": True},
+            _row(
+                event_id="event-a",
+                market_id="market-a",
+                outcome_id="No",
+                best_bid=0.42,
+                best_ask=0.43,
+                relation_group="event-a-slug",
+                rules_source="",
+            )
+            | {"rules_source_status": "missing_named_resolution_source", "rules_text_available": True},
+        ],
+        min_edge_bps=100.0,
+    )
+
+    blocked = artifact["blocked_rows"][0]
+    assert blocked["blockers"] == ["missing_rules_provenance"]
+    assert blocked["source_row_count"] == 2
+    assert blocked["rules_source_status_counts"] == {"missing_named_resolution_source": 2}
+    assert blocked["rules_text_available_count"] == 2
+    assert blocked["paper_execution_authorized"] is False
+    assert blocked["live_execution_authorized"] is False

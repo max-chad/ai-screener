@@ -25,6 +25,7 @@ def materialize_polymarket_constraint_graph_source_rows(
     skipped_bundle_count = 0
     skipped_token_count = 0
     skip_reason_counts: Counter[str] = Counter()
+    rules_source_status_counts: Counter[str] = Counter()
     limit = max(0, int(max_rows))
 
     for bundle in bundles:
@@ -59,12 +60,8 @@ def materialize_polymarket_constraint_graph_source_rows(
             skipped_bundle_count += 1
             skip_reason_counts["missing_token_identity"] += 1
             continue
-        rules_source = _text(
-            market.get(
-                "resolution_source",
-                market.get("resolutionSource", market.get("rules_source", market.get("rules_text", market.get("rules")))),
-            )
-        )
+        rules_source, rules_source_status = _market_rules_source_evidence(market)
+        rules_text = _text(market.get("rules_text", market.get("rules")))
 
         for index, token_id in enumerate(tokens):
             if len(rows) >= limit:
@@ -86,6 +83,7 @@ def materialize_polymarket_constraint_graph_source_rows(
                 skip_reason_counts["missing_executable_depth"] += 1
                 continue
             expected_count = _positive_int(market.get("expected_outcome_count", market.get("event_market_count")))
+            rules_source_status_counts[rules_source_status] += 1
             rows.append(
                 {
                     "venue": "polymarket",
@@ -99,6 +97,9 @@ def materialize_polymarket_constraint_graph_source_rows(
                     "depth_notional": round(depth_notional, 6),
                     "public_source_provenance": "polymarket_gamma_event",
                     "rules_source": rules_source,
+                    "rules_source_status": rules_source_status,
+                    "rules_text_available": bool(rules_text),
+                    "rules_text_excerpt": _excerpt(rules_text),
                     "basket_complete": market.get("basket_complete") is True,
                     "expected_outcome_count": expected_count,
                     "threshold": _number(market.get("threshold")),
@@ -125,6 +126,7 @@ def materialize_polymarket_constraint_graph_source_rows(
         "skipped_bundle_count": skipped_bundle_count,
         "skipped_token_count": skipped_token_count,
         "skip_reason_counts": _sorted_counts(skip_reason_counts),
+        "rules_source_status_counts": _sorted_counts(rules_source_status_counts),
         "rows": rows,
     }
 
@@ -226,15 +228,15 @@ def _evaluate_basket(
         return None
     row_blockers = _row_blockers(rows)
     if row_blockers:
-        return _blocked(event_id, relation_group, "multi_outcome_underround", row_blockers)
+        return _blocked(event_id, relation_group, "multi_outcome_underround", row_blockers, rows=rows)
     if not all(row.get("basket_complete") is True for row in rows):
-        return _blocked(event_id, relation_group, "multi_outcome_underround", ("constraint_not_exact",))
+        return _blocked(event_id, relation_group, "multi_outcome_underround", ("constraint_not_exact",), rows=rows)
     expected_counts = {_positive_int(row.get("expected_outcome_count")) for row in rows}
     if len(expected_counts) != 1 or expected_counts == {None} or next(iter(expected_counts)) != len(rows):
-        return _blocked(event_id, relation_group, "multi_outcome_underround", ("constraint_not_exact",))
+        return _blocked(event_id, relation_group, "multi_outcome_underround", ("constraint_not_exact",), rows=rows)
     prices = [_unit(row.get("best_ask")) for row in rows]
     if any(price is None for price in prices):
-        return _blocked(event_id, relation_group, "multi_outcome_underround", ("missing_executable_price",))
+        return _blocked(event_id, relation_group, "multi_outcome_underround", ("missing_executable_price",), rows=rows)
     ask_sum = sum(price for price in prices if price is not None)
     edge_bps = max(0.0, (1.0 - ask_sum) * 10_000.0)
     if edge_bps < min_edge_bps:
@@ -279,13 +281,13 @@ def _evaluate_binary_complement(
     if any(_number(row.get("threshold")) is not None for row in rows):
         return None
     if not _exact_binary_complement_rows(rows):
-        return _blocked(event_id, relation_group, "binary_complement_underround", ("constraint_not_exact",))
+        return _blocked(event_id, relation_group, "binary_complement_underround", ("constraint_not_exact",), rows=rows)
     row_blockers = _row_blockers(rows)
     if row_blockers:
-        return _blocked(event_id, relation_group, "binary_complement_underround", row_blockers)
+        return _blocked(event_id, relation_group, "binary_complement_underround", row_blockers, rows=rows)
     prices = [_unit(row.get("best_ask")) for row in rows]
     if any(price is None for price in prices):
-        return _blocked(event_id, relation_group, "binary_complement_underround", ("missing_executable_price",))
+        return _blocked(event_id, relation_group, "binary_complement_underround", ("missing_executable_price",), rows=rows)
     ask_sum = sum(price for price in prices if price is not None)
     edge_bps = max(0.0, (1.0 - ask_sum) * 10_000.0)
     if edge_bps < min_edge_bps:
@@ -333,7 +335,7 @@ def _evaluate_threshold_monotonicity(
     if predicates != {"gt"}:
         row_blockers = (*row_blockers, "side_polarity_unknown")
     if row_blockers:
-        return _blocked(event_id, relation_group, "threshold_monotonicity_violation", row_blockers)
+        return _blocked(event_id, relation_group, "threshold_monotonicity_violation", row_blockers, rows=threshold_rows)
     threshold_rows = sorted(threshold_rows, key=lambda row: _number(row.get("threshold")) or 0.0)
     best: dict[str, Any] | None = None
     best_edge = 0.0
@@ -342,7 +344,7 @@ def _evaluate_threshold_monotonicity(
         low_ask = _unit(low.get("best_ask"))
         high_bid = _unit(high.get("best_bid"))
         if low_bid is None or low_ask is None or high_bid is None:
-            return _blocked(event_id, relation_group, "threshold_monotonicity_violation", ("missing_executable_price",))
+            return _blocked(event_id, relation_group, "threshold_monotonicity_violation", ("missing_executable_price",), rows=(low, high))
         edge_bps = max(0.0, (high_bid - low_ask) * 10_000.0)
         if edge_bps > best_edge:
             best_edge = edge_bps
@@ -380,16 +382,47 @@ def _evaluate_threshold_monotonicity(
     return best
 
 
-def _blocked(event_id: str, relation_group: str, constraint_type: str, blockers: Sequence[str]) -> dict[str, Any]:
+def _blocked(
+    event_id: str,
+    relation_group: str,
+    constraint_type: str,
+    blockers: Sequence[str],
+    *,
+    rows: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
     blocker_list = [_text(blocker) for blocker in blockers if _text(blocker)]
-    return {
+    blocked = {
         "status": "blocked",
         "event_id": event_id,
         "relation_group": relation_group,
         "constraint_type": constraint_type,
         "blocker": blocker_list[0] if blocker_list else "unknown",
         "blockers": blocker_list or ["unknown"],
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
     }
+    blocked.update(_blocked_row_source_diagnostics(rows))
+    return blocked
+
+
+def _blocked_row_source_diagnostics(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    if not rows:
+        return {}
+    rules_source_status_counts = Counter(
+        _text(row.get("rules_source_status")) or "unknown" for row in rows
+    )
+    public_source_provenance_values = sorted(
+        {source for row in rows if (source := _text(row.get("public_source_provenance")))}
+    )
+    rules_text_available_count = sum(1 for row in rows if row.get("rules_text_available") is True)
+    diagnostics: dict[str, Any] = {
+        "source_row_count": len(rows),
+        "rules_source_status_counts": _sorted_counts(rules_source_status_counts),
+        "rules_text_available_count": rules_text_available_count,
+    }
+    if public_source_provenance_values:
+        diagnostics["public_source_provenance_values"] = public_source_provenance_values[:5]
+    return diagnostics
 
 
 def _no_edge(event_id: str, relation_group: str, constraint_type: str, reason: str) -> dict[str, Any]:
@@ -544,6 +577,27 @@ def _generic_resolution_source(source: str) -> bool:
         "polymarket placeholder",
     }
     return normalized in generic_values
+
+
+def _market_rules_source_evidence(market: Mapping[str, Any]) -> tuple[str, str]:
+    source = _text(
+        market.get(
+            "resolution_source",
+            market.get("resolutionSource", market.get("rules_source")),
+        )
+    )
+    if not source:
+        return "", "missing_named_resolution_source"
+    if _generic_resolution_source(source):
+        return source, "generic_resolution_source"
+    return source, "named_resolution_source"
+
+
+def _excerpt(text: str, limit: int = 240) -> str:
+    normalized = " ".join(text.split())
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[: max(0, limit - 1)].rstrip() + "…"
 
 
 def _text(raw: Any) -> str:

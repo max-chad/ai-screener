@@ -974,6 +974,30 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The next agent/operator can see not only that proof is missing, but the exact row-level proof frontier to burn next, without treating that diagnostic as paper/live authorization.
 
+### Task 36: Make constraint-graph rules-source repair falsifiable
+
+**Status:** implemented in PR #34 as a fail-closed repair-frontier hardening slice.
+
+**Premortem frame:** If this failed, the graph repair lane would either keep emitting `missing_rules_provenance` with no clue what source field failed, or worse, treat `rules_text` prose like “official source” as named provenance and fabricate resolution proof. The dangerous version is clearing resolution risk from explanatory market prose instead of a concrete source field.
+
+**Decision:** Keep constraint-graph source rows advisory-only, but attach machine-readable rules-source diagnostics. Only named `resolution_source` / `resolutionSource` / explicit `rules_source` can populate `rules_source`; raw `rules_text`/`rules` is diagnostic context only and cannot burn provenance blockers.
+
+**Implemented evidence:**
+
+- Source-row materialization now emits:
+  - `rules_source_status` per row: `named_resolution_source`, `generic_resolution_source`, or `missing_named_resolution_source`;
+  - package-level `rules_source_status_counts`;
+  - `rules_text_available` and bounded `rules_text_excerpt` for repair triage without treating prose as proof.
+- Blocked constraint-graph rows now include fail-closed diagnostics:
+  - `source_row_count`;
+  - `rules_source_status_counts`;
+  - `rules_text_available_count`;
+  - `public_source_provenance_values` when present;
+  - forced `paper_execution_authorized=false` and `live_execution_authorized=false`.
+- Regression coverage proves that a market with only `rules_text` does **not** mint `rules_source`, and that blocked rows surface the repair diagnostics without authorization leakage.
+
+**Acceptance:** The current `missing_rules_provenance` frontier is now a concrete metadata repair task rather than opaque blocked rows. A future run can distinguish “Gamma had only rules prose” from “Gamma had a named but generic/acceptable resolution source,” while still requiring separate fill, manipulation, paper PnL, tiny-live, and funding gates before any trading readiness.
+
 ---
 
 ## Premortem
