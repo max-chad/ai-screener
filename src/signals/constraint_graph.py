@@ -250,6 +250,7 @@ def _evaluate_basket(
         "price_source": "best_bid_ask_depth",
         "public_source_provenance": "polymarket_gamma_event",
         **_resolution_source_evidence(rows),
+        **_fill_replay_evidence(rows),
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "paper_execution_authorized": False,
@@ -307,6 +308,7 @@ def _evaluate_threshold_monotonicity(
                 "price_source": "best_bid_ask_depth",
                 "public_source_provenance": "polymarket_gamma_event",
                 **_resolution_source_evidence((low, high)),
+                **_fill_replay_evidence((low, high)),
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
                 "paper_execution_authorized": False,
@@ -359,6 +361,30 @@ def _resolution_source_evidence(rows: Sequence[Mapping[str, Any]]) -> dict[str, 
         "resolution_risk_status": "clear",
         "resolution_source_name": sources[0],
         "resolution_source_names": list(sources),
+    }
+
+
+def _fill_replay_evidence(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    proof_rows: list[tuple[str, float, float]] = []
+    for row in rows:
+        if row.get("fill_replay_ready") is not True:
+            return {"fill_replay_ready": False, "fill_replay_blocker": "missing_or_incomplete_fill_replay_evidence"}
+        source = _text(row.get("fill_replay_source"))
+        price = _unit(row.get("fill_replay_price"))
+        notional = _positive(row.get("fill_replay_notional"))
+        if not source or price is None or notional is None:
+            return {"fill_replay_ready": False, "fill_replay_blocker": "missing_or_incomplete_fill_replay_evidence"}
+        proof_rows.append((source, price, notional))
+    sources = tuple(dict.fromkeys(source for source, _, _ in proof_rows))
+    if not proof_rows or not sources:
+        return {"fill_replay_ready": False, "fill_replay_blocker": "missing_or_incomplete_fill_replay_evidence"}
+    return {
+        "fill_replay_ready": True,
+        "fill_replay_source": sources[0],
+        "fill_replay_sources": list(sources),
+        "fill_replay_leg_count": len(proof_rows),
+        "fill_replay_price": round(sum(price for _, price, _ in proof_rows) / len(proof_rows), 10),
+        "fill_replay_notional": round(sum(notional for _, _, notional in proof_rows), 6),
     }
 
 

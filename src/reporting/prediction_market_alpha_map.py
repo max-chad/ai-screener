@@ -112,7 +112,7 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         expected_edge_after_costs_bps is not None and expected_edge_after_costs_bps > 0.0
     )
     quote_freshness_ready = row.get("quote_freshness_ready") is True
-    fill_replay_ready = row.get("fill_replay_ready") is True
+    fill_replay_ready = _fill_replay_ready(row)
     resolution_risk_status = _strict_text(row.get("resolution_risk_status"))
     manipulation_risk_status = _strict_text(row.get("manipulation_risk_status"))
     fee_slippage_ready = row.get("fee_slippage_ready", True) is True
@@ -189,6 +189,11 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
             "best_bid": best_bid,
             "best_ask": best_ask,
             "depth_notional": depth_notional or 0.0,
+            "quote_freshness_ready": quote_freshness_ready,
+            "fill_replay_ready": fill_replay_ready,
+            "fill_replay_source": _strict_text(row.get("fill_replay_source")),
+            "fill_replay_price": _finite_unit(row.get("fill_replay_price")),
+            "fill_replay_notional": _finite_positive(row.get("fill_replay_notional")) or 0.0,
             "blockers": list(unique_blockers),
             "primary_blocker": unique_blockers[0] if unique_blockers else None,
             "candidate_ready": candidate_ready,
@@ -204,6 +209,16 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         }
     )
     return normalized
+
+
+def _fill_replay_ready(row: Mapping[str, Any]) -> bool:
+    if row.get("fill_replay_ready") is not True:
+        return False
+    if not _strict_text(row.get("fill_replay_source")):
+        return False
+    replay_price = _finite_unit(row.get("fill_replay_price"))
+    replay_notional = _finite_positive(row.get("fill_replay_notional"))
+    return replay_price is not None and replay_notional is not None
 
 
 def _edge_proof_state(

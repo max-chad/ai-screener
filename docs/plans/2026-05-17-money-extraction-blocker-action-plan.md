@@ -902,6 +902,29 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** We made real progress toward edge proof without weakening safety: named source evidence can burn one blocker, generic prose cannot, and paper/live authorization remains false.
 
+### Task 33: Require concrete fill-replay proof before burning the fill blocker
+
+**Status:** implemented in PR #34 as the next proof-frontier hardening slice.
+
+**Premortem frame:** If this failed, a row could set `fill_replay_ready=true` as a bare boolean and the alpha-map would remove the final tradability blocker without any replay source, executable replay price, or notional. The dangerous version is paper-review readiness fabricated from a flag rather than replay evidence.
+
+**Decision:** Treat fill replay as evidence, not a label. Constraint-graph candidates may carry `fill_replay_ready=true` only when every source leg has explicit replay source, replay price, and replay notional. Alpha-map independently revalidates those fields before removing `fill_replay_missing`.
+
+**Implemented evidence:**
+
+- Constraint-graph candidates now aggregate row-level replay proof into:
+  - `fill_replay_ready`;
+  - `fill_replay_source` / `fill_replay_sources`;
+  - `fill_replay_leg_count`;
+  - `fill_replay_price`;
+  - `fill_replay_notional`;
+  - or `fill_replay_blocker=missing_or_incomplete_fill_replay_evidence`.
+- Run-cycle alpha-map ingestion propagates replay proof fields from the constraint-graph artifact instead of hardcoding `fill_replay_ready=false`.
+- Alpha-map no longer trusts a bare hostile `fill_replay_ready=true`; it requires source + finite replay price + positive replay notional before burning `fill_replay`.
+- Regression coverage proves that a bare boolean remains blocked, while complete row-level replay proof can clear the fill term without changing paper/live authorization.
+
+**Acceptance:** Fill replay is now a real proof term. A future historical-order-book replay artifact can burn the blocker, but malformed/placeholder/boolean-only rows cannot become paper-review-ready.
+
 ---
 
 ## Premortem

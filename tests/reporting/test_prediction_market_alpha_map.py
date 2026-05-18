@@ -75,6 +75,9 @@ def test_alpha_map_accepts_complete_advisory_candidate_but_does_not_authorize_ex
                 "expected_edge_after_costs": 0.04,
                 "quote_freshness_ready": True,
                 "fill_replay_ready": True,
+                "fill_replay_source": "historical_order_book_replay",
+                "fill_replay_price": 0.94,
+                "fill_replay_notional": 50.0,
                 "resolution_risk_status": "clear",
                 "manipulation_risk_status": "low",
                 "mnpi_or_sensitive_source_risk": False,
@@ -181,6 +184,57 @@ def test_alpha_map_named_resolution_source_removes_resolution_proof_term_only() 
     assert artifact["edge_proof_state"]["required_proof_terms"] == ["manipulation_risk", "fill_replay"]
 
 
+def test_alpha_map_does_not_accept_bare_fill_replay_boolean_without_replay_proof() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=111,
+        candidates=[
+            {
+                "candidate_key": "constraint|bare-fill-boolean|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-bare-fill",
+                "outcome_id": "constraint:multi_outcome_underround",
+                "best_bid": 0.28,
+                "best_ask": 0.30,
+                "depth_notional": 500.0,
+                "public_source_provenance": "polymarket_gamma_event",
+                "expected_edge_after_costs_bps": 450.0,
+                "quote_freshness_ready": True,
+                "fill_replay_ready": True,
+                "resolution_risk_status": "clear",
+                "manipulation_risk_status": "low",
+                "mnpi_or_sensitive_source_risk": False,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["positive_edge_candidate"] is True
+    assert row["paper_review_candidate"] is False
+    assert "fill_replay_missing" in row["blockers"]
+    assert artifact["edge_proof_state"]["required_proof_terms"] == ["fill_replay"]
+
+
+def test_alpha_map_does_not_accept_simulated_fill_aliases_as_replay_proof() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=112,
+        candidates=[
+            _complete_candidate("simulated-alias", edge_bps=450.0, depth_notional=500.0)
+            | {
+                "fill_replay_source": "historical_order_book_replay",
+                "fill_replay_price": None,
+                "fill_replay_notional": None,
+                "simulated_fill_price": 0.45,
+                "simulated_fill_notional": 100.0,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["paper_review_candidate"] is False
+    assert "fill_replay_missing" in row["blockers"]
+
+
 def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: float, family: str = "model_edge_after_costs") -> dict[str, object]:
     return {
         "candidate_key": candidate_key,
@@ -195,6 +249,9 @@ def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: 
         "expected_edge_after_costs_bps": edge_bps,
         "quote_freshness_ready": True,
         "fill_replay_ready": True,
+        "fill_replay_source": "historical_order_book_replay",
+        "fill_replay_price": 0.45,
+        "fill_replay_notional": 100.0,
         "resolution_risk_status": "clear",
         "manipulation_risk_status": "low",
         "mnpi_or_sensitive_source_risk": False,
@@ -292,6 +349,9 @@ def test_alpha_map_blocks_missing_risk_terms_and_reports_no_edge_state() -> None
                 "expected_edge_after_costs_bps": 350.0,
                 "quote_freshness_ready": True,
                 "fill_replay_ready": True,
+                "fill_replay_source": "historical_order_book_replay",
+                "fill_replay_price": 0.45,
+                "fill_replay_notional": 100.0,
                 "resolution_risk_status": "clear",
             }
         ],

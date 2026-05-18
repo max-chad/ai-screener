@@ -4871,6 +4871,7 @@ def _constraint_graph_alpha_candidates(payload: Mapping[str, object] | None) -> 
             best_ask = row.get("best_ask")
             if not market_id or not outcome_id or best_bid is None or best_ask is None:
                 continue
+            fill_replay_source = row.get("fill_replay_source")
             candidate = dict(row)
             candidate.update(
                 {
@@ -4882,7 +4883,10 @@ def _constraint_graph_alpha_candidates(payload: Mapping[str, object] | None) -> 
                     "public_source_provenance": "polymarket_constraint_graph_artifact" if source_guardrails_ok else "",
                     "fee_slippage_ready": source_guardrails_ok,
                     "quote_freshness_ready": source_guardrails_ok,
-                    "fill_replay_ready": False,
+                    "fill_replay_ready": row.get("fill_replay_ready") is True,
+                    "fill_replay_source": fill_replay_source.strip() if isinstance(fill_replay_source, str) else "",
+                    "fill_replay_price": row.get("fill_replay_price"),
+                    "fill_replay_notional": row.get("fill_replay_notional"),
                     "resolution_risk_status": str(row.get("resolution_risk_status") or "").strip(),
                     "manipulation_risk_status": str(row.get("manipulation_risk_status") or "").strip(),
                     "mnpi_or_sensitive_source_risk": False,

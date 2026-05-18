@@ -95,6 +95,44 @@ def test_constraint_graph_classifies_named_resolution_source_as_clear_but_blocks
     assert generic_candidate["resolution_source_blocker"] == "generic_resolution_source"
 
 
+def test_constraint_graph_marks_fill_replay_ready_only_with_complete_row_level_replay_proof() -> None:
+    rows = [
+        _row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30, rules_source="Coinbase BTC-USD index"),
+        _row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33, rules_source="Coinbase BTC-USD index"),
+        _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31, rules_source="Coinbase BTC-USD index"),
+    ]
+    for row, price in zip(rows, (0.30, 0.33, 0.31), strict=True):
+        row.update(
+            {
+                "fill_replay_ready": True,
+                "fill_replay_source": "historical_order_book_replay",
+                "fill_replay_price": price,
+                "fill_replay_notional": 25.0,
+            }
+        )
+
+    ready = build_polymarket_constraint_graph_artifact(cycle_id=210, rows=rows, min_edge_bps=100.0)
+    ready_candidate = ready["candidates"][0]
+    assert ready_candidate["fill_replay_ready"] is True
+    assert ready_candidate["fill_replay_source"] == "historical_order_book_replay"
+    assert ready_candidate["fill_replay_leg_count"] == 3
+    assert ready_candidate["fill_replay_notional"] == 75.0
+
+    missing_one_replay = [dict(row) for row in rows]
+    missing_one_replay[1].pop("fill_replay_price")
+    blocked = build_polymarket_constraint_graph_artifact(cycle_id=211, rows=missing_one_replay, min_edge_bps=100.0)
+    blocked_candidate = blocked["candidates"][0]
+    assert blocked_candidate["fill_replay_ready"] is False
+    assert blocked_candidate["fill_replay_blocker"] == "missing_or_incomplete_fill_replay_evidence"
+
+    non_string_source = [dict(row) for row in rows]
+    non_string_source[0]["fill_replay_source"] = 123
+    malformed = build_polymarket_constraint_graph_artifact(cycle_id=212, rows=non_string_source, min_edge_bps=100.0)
+    malformed_candidate = malformed["candidates"][0]
+    assert malformed_candidate["fill_replay_ready"] is False
+    assert malformed_candidate["fill_replay_blocker"] == "missing_or_incomplete_fill_replay_evidence"
+
+
 def test_constraint_graph_reports_no_edge_when_basket_is_clean_after_costs() -> None:
     artifact = build_polymarket_constraint_graph_artifact(
         cycle_id=202,
