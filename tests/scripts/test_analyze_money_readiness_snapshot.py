@@ -5598,6 +5598,118 @@ def test_alpha_map_generation_package_routes_missing_artifact_to_constraint_grap
     assert empty_present_source["source_row_count"] == 0
 
 
+def test_prediction_market_alpha_family_expansion_package_routes_cross_venue_identity_repair_fail_closed() -> None:
+    module = _load_module()
+
+    package = module._build_prediction_market_alpha_family_expansion_package(
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_current_candidate_lanes_falsified",
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+            "next_candidate_family_lane": "prediction_market_alpha_family_expansion",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 3204,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {"missing_underlying": 120, "side_polarity_mismatch": 60},
+            "fee_provenance_blocked_count": 120,
+            "fee_state_counts": {"fallback_fee": 120},
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        cross_venue_ev={
+            "source_pair_count": 120,
+            "source_exact_pair_count": 0,
+            "ev_available_count": 0,
+            "positive_after_cost_count": 0,
+            "coverage_reason_counts": {"missing_underlying": 120, "side_polarity_mismatch": 120},
+            "fee_provenance_blocked_count": 120,
+            "fee_state_counts": {"fallback_fee": 120},
+        },
+        hyperliquid_probability={
+            "available_count": 0,
+            "probability_provenance_ready_count": 0,
+            "unavailable_reason_counts": {"invalid_spot_price": 2, "invalid_annualized_volatility": 2},
+        },
+    )
+
+    assert package["schema_version"] == "prediction_market_alpha_family_expansion_package_v1"
+    assert package["status"] == "blocked_pending_cross_venue_identity_repair_or_falsification"
+    assert package["required_next_action"] == "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline"
+    assert package["primary_lane_id"] == "cross_venue_locked_arbitrage_identity_repair"
+    assert package["candidate_family_lane_count"] == 2
+    assert package["candidate_family_ready_count"] == 0
+    assert package["blockers"] == [
+        "cross_venue_exact_pairs_missing",
+        "cross_venue_ev_unavailable",
+        "cross_venue_positive_after_cost_missing",
+        "cross_venue_fee_provenance_missing",
+        "hyperliquid_probability_unavailable",
+    ]
+    primary = package["candidate_family_lanes"][0]
+    assert primary["lane_id"] == "cross_venue_locked_arbitrage_identity_repair"
+    assert primary["candidate_pair_count"] == 3204
+    assert primary["exact_pair_count"] == 0
+    assert primary["non_exact_reason_counts"] == {"missing_underlying": 120, "side_polarity_mismatch": 60}
+    assert primary["ev_available_count"] == 0
+    assert primary["fee_provenance_blocked_count"] == 120
+    assert primary["paper_execution_authorized"] is False
+    assert primary["live_execution_authorized"] is False
+    assert primary["runtime_policy_eligible"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["trading_ready"] is False
+
+
+def test_prediction_market_alpha_family_expansion_package_not_selected_before_current_lanes_are_falsified() -> None:
+    module = _load_module()
+
+    package = module._build_prediction_market_alpha_family_expansion_package(
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_pending_same_venue_repair",
+            "required_next_action": "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline",
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair",
+        },
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 10, "exact_pair_count": 1},
+        cross_venue_ev={"ev_available_count": 1, "positive_after_cost_count": 1},
+        hyperliquid_probability={"available_count": 1, "probability_provenance_ready_count": 1},
+    )
+
+    assert package["status"] == "blocked_alpha_family_expansion_not_selected"
+    assert package["required_next_action"] == "finish_current_candidate_lane_before_alpha_family_expansion"
+    assert package["candidate_family_ready_count"] == 0
+    assert package["candidate_family_lanes"] == []
+    assert "alpha_family_expansion_not_selected" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_prediction_market_alpha_family_expansion_keeps_positive_after_cost_shortfall_on_cross_venue_frontier() -> None:
+    module = _load_module()
+
+    package = module._build_prediction_market_alpha_family_expansion_package(
+        bounded_prediction_market_alpha_map_generation_package={
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+            "next_candidate_family_lane": "prediction_market_alpha_family_expansion",
+        },
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 10, "exact_pair_count": 3},
+        cross_venue_ev={"ev_available_count": 3, "positive_after_cost_count": 0, "fee_provenance_blocked_count": 0},
+        hyperliquid_probability={"available_count": 2, "probability_provenance_ready_count": 2},
+    )
+
+    assert "cross_venue_positive_after_cost_missing" in package["blockers"]
+    assert package["status"] == "blocked_pending_cross_venue_identity_repair_or_falsification"
+    assert package["required_next_action"] == "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline"
+    assert package["candidate_family_ready_count"] == 1
+    assert package["paper_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
 def test_alpha_map_generation_package_routes_materialized_constraint_graph_candidates_to_alpha_map_build() -> None:
     module = _load_module()
 
