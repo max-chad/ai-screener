@@ -4397,6 +4397,7 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     prediction_market_alpha_map: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
     polymarket_constraint_graph: Mapping[str, Any] | None = None,
+    constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
 ) -> dict[str, Any]:
     alpha_artifact_present = prediction_market_alpha_map.get("artifact_present") is True
@@ -4413,6 +4414,19 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     graph_blocked_count = _as_int(graph, "blocked_count")
     graph_blocker_counts = _as_dict(graph, "blocker_counts")
     graph_repair_frontier = _constraint_graph_repair_frontier(graph)
+    graph_resolution_repair = (
+        constraint_graph_resolution_source_provenance_repair_package
+        if isinstance(constraint_graph_resolution_source_provenance_repair_package, Mapping)
+        else {}
+    )
+    graph_provenance_exhausted = (
+        graph_resolution_repair.get("status")
+        == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+        and str(graph_resolution_repair.get("required_next_action") or "")
+        == "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source"
+        and _as_int(graph_resolution_repair, "repair_row_count") > 0
+        and _as_int(graph_resolution_repair, "materialized_named_source_group_count") == 0
+    )
     graph_source_row_count = _as_int(graph, "source_row_count")
     graph_source_present = (
         graph.get("artifact_present") is True
@@ -4448,8 +4462,10 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         blockers.append("alpha_source_artifacts_missing")
     if graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
         blockers.append("constraint_graph_no_edge_candidates")
-    if graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0:
+    if graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0 and not graph_provenance_exhausted:
         blockers.append("constraint_graph_blocked_candidates")
+    if graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0 and graph_provenance_exhausted:
+        blockers.append("constraint_graph_provenance_exhausted_current_lane_falsified")
     if source_artifact_count > 0 and usable_source_rows <= 0 and not graph_no_edge_count and not graph_blocked_count:
         blockers.append("no_usable_alpha_source_rows")
     if _as_int(broad_same_venue_reprobe, "candidate_count") <= 0:
@@ -4469,6 +4485,9 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     elif graph_source_present and graph_candidate_count > 0:
         status = "blocked_alpha_map_artifact_not_materialized"
         required_next_action = "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
+    elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0 and graph_provenance_exhausted:
+        status = "blocked_constraint_graph_provenance_exhausted_current_lane_falsified"
+        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
     elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0:
         status = "blocked_constraint_graph_rows_need_repair"
         required_next_action = "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
@@ -4509,6 +4528,10 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "constraint_graph_blocked_count": graph_blocked_count,
         "constraint_graph_blocker_counts": graph_blocker_counts,
         "constraint_graph_repair_frontier": graph_repair_frontier,
+        "constraint_graph_exhausted_repair_status": _strict_text(graph_resolution_repair.get("status")),
+        "constraint_graph_falsified_repair_row_count": (
+            _as_int(graph_resolution_repair, "repair_row_count") if graph_provenance_exhausted else 0
+        ),
         "paper_candidate_pool_additions_ready_count": ready_count,
         "alpha_map_positive_edge_candidate_count": positive_edge_count,
         "alpha_map_edge_proof_status": alpha_edge_proof_status,
@@ -6539,6 +6562,7 @@ def _build_money_extraction_blocker_plan(
     )
     alpha_map_generation_action = str(alpha_map_generation.get("required_next_action") or "")
     alpha_map_generation_active = bool(alpha_map_generation.get("status"))
+    alpha_map_generation_status = str(alpha_map_generation.get("status") or "")
     resolution_source_repair = (
         constraint_graph_resolution_source_provenance_repair_package
         if isinstance(constraint_graph_resolution_source_provenance_repair_package, Mapping)
@@ -6546,6 +6570,11 @@ def _build_money_extraction_blocker_plan(
     )
     resolution_source_repair_action = str(resolution_source_repair.get("required_next_action") or "")
     resolution_source_repair_active = bool(resolution_source_repair.get("status"))
+    resolution_source_repair_exhausted = (
+        resolution_source_repair.get("status")
+        == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+        and alpha_map_generation_status == "blocked_constraint_graph_provenance_exhausted_current_lane_falsified"
+    )
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -6642,6 +6671,7 @@ def _build_money_extraction_blocker_plan(
         and post_quarantine_pool_active
         and resolution_source_repair_active
         and resolution_source_repair_action
+        and not resolution_source_repair_exhausted
     ):
         paper_pnl_next_action = resolution_source_repair_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
@@ -6972,6 +7002,15 @@ def _build_existential_monetization_status(
         current_direction_decision = "continue_bounded_proof_terms_only"
         required_next_action = "prove_positive_alpha_candidates_risk_freshness_fill_and_paper_lcb"
         required_artifact = "alpha_map_positive_edge_proof_disproof_package"
+    elif alpha_generation_status == "blocked_constraint_graph_provenance_exhausted_current_lane_falsified":
+        verdict = "PAUSE_AND_PROVE"
+        monetizable_alpha_status = "unproven"
+        current_direction_decision = "constraint_graph_provenance_lane_falsified_redirect_to_next_alpha_family"
+        required_next_action = str(
+            bounded_prediction_market_alpha_map_generation_package.get("required_next_action")
+            or "expand_or_falsify_next_prediction_market_alpha_family_offline"
+        )
+        required_artifact = "bounded_prediction_market_alpha_map_generation_package"
     elif alpha_generation_status == "blocked_constraint_graph_rows_need_repair" or _as_int(polymarket_constraint_graph, "blocked_count") > 0:
         verdict = "PAUSE_AND_PROVE"
         monetizable_alpha_status = "unproven"
@@ -8024,6 +8063,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             prediction_market_alpha_map=prediction_market_alpha_map,
             cross_venue_ev=ev,
             polymarket_constraint_graph=polymarket_constraint_graph,
+            constraint_graph_resolution_source_provenance_repair_package=(
+                constraint_graph_resolution_source_provenance_repair_package
+            ),
             broad_same_venue_reprobe=broad_same_venue_reprobe,
         )
     )

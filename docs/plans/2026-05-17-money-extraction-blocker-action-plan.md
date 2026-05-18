@@ -135,6 +135,8 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **V2 exhaustion implemented:** Once a fresh v2 source-row artifact has been used and every currently blocked provenance group still has only missing/generic accepted sources, the existential required action moves from another materialization loop to `falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source`. This does not kill the whole project; it kills/drops the exhausted constraint-graph rows unless a separate external-source lane supplies admissible named evidence.
 
+**Falsify/drop routing implemented:** After the v2 exhaustion package has classified the current provenance rows as unrepairable, the alpha-map generation package treats that constraint-graph lane as falsified instead of reopening `constraint_graph_blocked_candidates`. Current top-level route becomes `required_next_action=expand_or_falsify_next_prediction_market_alpha_family_offline`, with `required_proof_disproof_artifact=bounded_prediction_market_alpha_map_generation_package`. The money plan and existential status both preserve the exhausted repair status for audit, but they no longer point the next agent back into the dead source-materialization loop.
+
 **Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
 
 ---
