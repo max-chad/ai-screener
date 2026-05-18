@@ -4236,6 +4236,201 @@ def test_money_extraction_plan_does_not_route_empty_residual_repair_package_over
     assert plan["runtime_policy_changed"] is False
 
 
+def test_non_quarantined_residual_gap_repair_proof_disproof_fails_closed_without_strict_candidate_evidence() -> None:
+    module = _load_module()
+    package = module._build_non_quarantined_residual_gap_repair_proof_disproof_package(
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+            "candidate_shortfall_after_repair_package": 5,
+            "rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "required_residual_gap_repairs": ["log_loss_probability_tail_repair"],
+                    "candidate_pool_addition_rows": [
+                        {
+                            "candidate_key": "spread-1",
+                            "strict_fv_revalidated": True,
+                            "after_cost_edge_revalidated": False,
+                            "positive_after_cost_edge": True,
+                            "executable_payload_ready": True,
+                            "quote_freshness_ready": True,
+                            "fee_provenance_ready": True,
+                            "capacity_ready": True,
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                            "runtime_policy_eligible": True,
+                        }
+                    ],
+                },
+                {
+                    "family": "liquidity_vacuum_dislocation",
+                    "segment": "liquidity_vacuum_dislocation@2",
+                    "required_residual_gap_repairs": ["after_cost_net_pnl_repair"],
+                    "candidate_pool_addition_rows": [
+                        {
+                            "candidate_key": "liq-1",
+                            "strict_fv_revalidated": False,
+                            "after_cost_edge_revalidated": True,
+                            "positive_after_cost_edge": True,
+                            "executable_payload_ready": True,
+                            "quote_freshness_ready": True,
+                            "fee_provenance_ready": True,
+                            "capacity_ready": True,
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+
+    assert package["schema_version"] == "non_quarantined_residual_gap_repair_proof_disproof_package_v1"
+    assert package["experiment_status"] == "failed_proof_disproof_candidate_pool_shortfall"
+    assert package["required_next_action"] == "kill_current_direction_or_run_alternate_family_discovery"
+    assert package["repair_lane_count"] == 2
+    assert package["candidate_addition_evaluated_count"] == 2
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_proof_disproof"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+    spread_row = package["rows"][0]
+    assert spread_row["candidate_pool_additions_ready_count"] == 0
+    assert spread_row["candidate_addition_rows"][0]["candidate_pool_addition_ready"] is False
+    assert spread_row["candidate_addition_rows"][0]["paper_execution_authorized"] is False
+    assert spread_row["candidate_addition_rows"][0]["live_execution_authorized"] is False
+    assert spread_row["candidate_addition_rows"][0]["runtime_policy_eligible"] is False
+    assert "after_cost_edge_revalidated_missing" in spread_row["candidate_addition_rows"][0]["blockers"]
+
+
+def test_non_quarantined_residual_gap_repair_proof_disproof_passes_only_after_five_strict_ready_additions() -> None:
+    module = _load_module()
+    ready_rows = [
+        {
+            "candidate_key": f"spread-{idx}",
+            "market_id": f"market-{idx}",
+            "token_id": f"token-{idx}",
+            "side": "YES",
+            "limit_price": 0.42,
+            "notional_usd": 5,
+            "strict_fv_revalidated": True,
+            "after_cost_edge_revalidated": True,
+            "positive_after_cost_edge": True,
+            "executable_payload_ready": True,
+            "quote_freshness_ready": True,
+            "fee_provenance_ready": True,
+            "capacity_ready": True,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        }
+        for idx in range(5)
+    ]
+
+    package = module._build_non_quarantined_residual_gap_repair_proof_disproof_package(
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+            "candidate_shortfall_after_repair_package": 5,
+            "rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "candidate_pool_addition_rows": ready_rows,
+                }
+            ],
+        }
+    )
+
+    assert package["experiment_status"] == "passed_pending_paper_only_review_boundary"
+    assert package["required_next_action"] == "route_repaired_non_quarantined_candidates_to_paper_only_review"
+    assert package["paper_candidate_pool_additions_ready_count"] == 5
+    assert package["candidate_shortfall_after_proof_disproof"] == 0
+    assert package["rows"][0]["candidate_pool_additions_ready_count"] == 5
+    assert all(row["candidate_pool_addition_ready"] is True for row in package["rows"][0]["candidate_addition_rows"])
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+
+
+def test_money_extraction_plan_routes_residual_gap_proof_disproof_over_repair_queue() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "status": "blocked_pending_non_quarantined_residual_gap_repair",
+            "required_next_action": "run_non_quarantined_residual_gap_repair_experiments_offline",
+            "repair_candidate_count": 2,
+        },
+        non_quarantined_residual_gap_repair_proof_disproof_package={
+            "experiment_status": "failed_proof_disproof_candidate_pool_shortfall",
+            "required_next_action": "kill_current_direction_or_run_alternate_family_discovery",
+            "repair_lane_count": 2,
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_proof_disproof": 5,
+        },
+        broad_same_venue_reprobe={"candidate_count": 2, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "kill_current_direction_or_run_alternate_family_discovery"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "kill_current_direction_or_run_alternate_family_discovery"
+    assert paper_track["evidence"]["non_quarantined_residual_gap_proof_disproof_status"] == "failed_proof_disproof_candidate_pool_shortfall"
+    assert paper_track["evidence"]["non_quarantined_residual_gap_proof_disproof_ready_count"] == 0
+    assert paper_track["evidence"]["non_quarantined_residual_gap_proof_disproof_shortfall"] == 5
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+def test_residual_gap_proof_disproof_rejects_hostile_shortfall_floor_and_invalid_side() -> None:
+    module = _load_module()
+    package = module._build_non_quarantined_residual_gap_repair_proof_disproof_package(
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+            "candidate_shortfall_after_repair_package": 1,
+            "rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "candidate_pool_addition_rows": [
+                        {
+                            "candidate_key": "hostile-shortfall-1",
+                            "token_id": "token-1",
+                            "side": "NOT_A_SIDE",
+                            "limit_price": 0.42,
+                            "notional_usd": 5,
+                            "strict_fv_revalidated": True,
+                            "after_cost_edge_revalidated": True,
+                            "positive_after_cost_edge": True,
+                            "executable_payload_ready": True,
+                            "quote_freshness_ready": True,
+                            "fee_provenance_ready": True,
+                            "capacity_ready": True,
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    assert package["experiment_status"] == "failed_proof_disproof_candidate_pool_shortfall"
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_before_proof_disproof"] == 5
+    assert package["candidate_shortfall_after_proof_disproof"] == 5
+    addition = package["rows"][0]["candidate_addition_rows"][0]
+    assert addition["candidate_pool_addition_ready"] is False
+    assert "side_invalid" in addition["blockers"]
+
+
 def test_paper_canary_execution_evidence_package_fails_closed_without_executable_order_fields() -> None:
     module = _load_module()
 

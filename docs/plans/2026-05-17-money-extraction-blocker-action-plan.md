@@ -670,6 +670,36 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The post-quarantine path no longer stops at an abstract residual-gap label. It now exposes the exact offline repair classes needed before any non-quarantined family can add fresh paper candidates; the candidate pool remains empty and no authorization/promotion signal is emitted.
 
+### Task 24: Proof/disproof gate for residual-gap repair output
+
+**Status:** implemented in PR #33 as the first post-PR #32 existential-audit follow-up slice.
+
+**Premortem frame:** If this failed, it would be because `run_non_quarantined_residual_gap_repair_experiments_offline` became another abstract repair treadmill. The dangerous variant is that a repair manifest or a handful of partially fixed rows gets mistaken for proof of edge and routed toward paper/live readiness.
+
+**Decision:** Add an explicit proof/disproof package that only counts repaired non-quarantined candidate additions when every strict downstream condition is revalidated: strict FV, positive after-cost edge, executable payload, quote freshness, fee provenance, capacity, and valid order fields. If the package cannot produce the five-row paper LCB floor, route to `kill_current_direction_or_run_alternate_family_discovery`, not to another generic repair queue.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_residual_gap_repair_proof_disproof_package` with:
+  - `schema_version=non_quarantined_residual_gap_repair_proof_disproof_package_v1`;
+  - `experiment_status` as pass/fail proof-disproof state;
+  - `paper_candidate_pool_additions_ready_count`;
+  - `candidate_shortfall_after_proof_disproof`;
+  - package-level and row-level paper/live/runtime/funding flags forced false.
+- Candidate additions are fail-closed unless all of the following are true/present:
+  - `strict_fv_revalidated=true`;
+  - `after_cost_edge_revalidated=true`;
+  - `positive_after_cost_edge=true`;
+  - `executable_payload_ready=true`;
+  - `quote_freshness_ready=true`;
+  - `fee_provenance_ready=true`;
+  - `capacity_ready=true`;
+  - `candidate_key`, `token_id`, `side`, valid `limit_price`, and positive `notional_usd`.
+- Hostile source fields such as `paper_execution_authorized=true`, `live_execution_authorized=true`, or `runtime_policy_eligible=true` are sanitized back to false in every output row.
+- `money_extraction_blocker_plan.required_next_action` now routes to the proof/disproof verdict when present, overriding the older residual repair queue.
+
+**Acceptance:** Residual-gap repair can now either prove enough strict, executable, after-cost-positive candidate additions for a future paper-only review boundary or explicitly fail the current direction. A failed proof/disproof no longer loops into another abstract repair queue.
+
 ---
 
 ## Premortem

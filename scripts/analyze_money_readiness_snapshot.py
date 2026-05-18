@@ -3534,6 +3534,151 @@ def _build_non_quarantined_recalibration_residual_gap_repair_package(
     }
 
 
+def _proof_disproof_candidate_addition_row(raw: Mapping[str, Any]) -> dict[str, Any]:
+    row = dict(raw)
+    blockers: list[str] = []
+    if row.get("strict_fv_revalidated") is not True:
+        blockers.append("strict_fv_revalidated_missing")
+    if row.get("after_cost_edge_revalidated") is not True:
+        blockers.append("after_cost_edge_revalidated_missing")
+    if row.get("positive_after_cost_edge") is not True:
+        blockers.append("positive_after_cost_edge_missing")
+    if row.get("executable_payload_ready") is not True:
+        blockers.append("executable_payload_ready_missing")
+    if row.get("quote_freshness_ready") is not True:
+        blockers.append("quote_freshness_ready_missing")
+    if row.get("fee_provenance_ready") is not True:
+        blockers.append("fee_provenance_ready_missing")
+    if row.get("capacity_ready") is not True:
+        blockers.append("capacity_ready_missing")
+
+    if not _strict_text(row.get("candidate_key")):
+        blockers.append("candidate_key_missing")
+    if not _strict_text(row.get("token_id")):
+        blockers.append("token_id_missing")
+    side = _strict_text(row.get("side")).lower()
+    if side not in {"yes", "no", "buy", "sell"}:
+        blockers.append("side_invalid")
+    limit_price = _snapshot_finite_float(row.get("limit_price"))
+    if limit_price is None or limit_price <= 0.0 or limit_price >= 1.0:
+        blockers.append("limit_price_invalid")
+    notional = _snapshot_finite_float(row.get("notional_usd"))
+    if notional is None or notional <= 0.0:
+        blockers.append("notional_usd_invalid")
+
+    row["blockers"] = sorted(set(blockers))
+    row["candidate_pool_addition_ready"] = not row["blockers"]
+    row["advisory_only"] = True
+    row["not_for_runtime_policy"] = True
+    row["runtime_policy_eligible"] = False
+    row["runtime_policy_changed"] = False
+    row["paper_execution_authorized"] = False
+    row["live_execution_authorized"] = False
+    row["ready_for_live_submit"] = False
+    row["ready_to_load_funds"] = False
+    row["trading_ready"] = False
+    return row
+
+
+def _build_non_quarantined_residual_gap_repair_proof_disproof_package(
+    *,
+    non_quarantined_recalibration_residual_gap_repair_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    raw_rows = non_quarantined_recalibration_residual_gap_repair_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    evaluated_count = 0
+    ready_additions = 0
+    if isinstance(raw_rows, list):
+        for raw in raw_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            family = _strict_text(raw.get("family"))
+            if not family:
+                continue
+            addition_rows_raw = raw.get("candidate_pool_addition_rows", raw.get("candidate_addition_rows", []))
+            addition_rows: list[dict[str, Any]] = []
+            if isinstance(addition_rows_raw, list):
+                for addition_raw in addition_rows_raw:
+                    if not isinstance(addition_raw, Mapping):
+                        continue
+                    clean_addition = _proof_disproof_candidate_addition_row(addition_raw)
+                    evaluated_count += 1
+                    if clean_addition.get("candidate_pool_addition_ready") is True:
+                        ready_additions += 1
+                    addition_rows.append(clean_addition)
+            lane_ready_count = sum(1 for row in addition_rows if row.get("candidate_pool_addition_ready") is True)
+            rows.append(
+                {
+                    "family": family,
+                    "segment": raw.get("segment"),
+                    "horizon": raw.get("horizon"),
+                    "required_residual_gap_repairs": _string_list(raw.get("required_residual_gap_repairs", [])),
+                    "primary_residual_gap": raw.get("primary_residual_gap"),
+                    "proof_disproof_status": "candidate_additions_ready_for_paper_review_boundary"
+                    if lane_ready_count > 0
+                    else "failed_closed_no_strict_candidate_additions",
+                    "candidate_pool_additions_ready_count": lane_ready_count,
+                    "candidate_addition_evaluated_count": len(addition_rows),
+                    "candidate_addition_rows": addition_rows[: max(0, int(limit))],
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "runtime_policy_eligible": False,
+                    "runtime_policy_changed": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "ready_for_live_submit": False,
+                    "ready_to_load_funds": False,
+                    "trading_ready": False,
+                }
+            )
+
+    bounded_limit = max(0, int(limit))
+    candidate_shortfall = _as_int(
+        non_quarantined_recalibration_residual_gap_repair_package,
+        "candidate_shortfall_after_repair_package",
+    )
+    minimum_count = _as_int(
+        non_quarantined_recalibration_residual_gap_repair_package,
+        "minimum_positive_expectation_candidate_count",
+    )
+    candidate_shortfall = max(5, minimum_count, candidate_shortfall)
+    shortfall_after = max(0, candidate_shortfall - ready_additions)
+    if not rows:
+        status = "blocked_no_residual_gap_repair_targets"
+        required_next_action = "discover_new_non_quarantined_candidate_families_offline"
+    elif shortfall_after <= 0:
+        status = "passed_pending_paper_only_review_boundary"
+        required_next_action = "route_repaired_non_quarantined_candidates_to_paper_only_review"
+    else:
+        status = "failed_proof_disproof_candidate_pool_shortfall"
+        required_next_action = "kill_current_direction_or_run_alternate_family_discovery"
+    return {
+        "version": 1,
+        "schema_version": "non_quarantined_residual_gap_repair_proof_disproof_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "experiment_status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": non_quarantined_recalibration_residual_gap_repair_package.get("schema_version"),
+        "repair_lane_count": len(rows),
+        "candidate_addition_evaluated_count": evaluated_count,
+        "paper_candidate_pool_additions_ready_count": ready_additions,
+        "candidate_shortfall_before_proof_disproof": candidate_shortfall,
+        "candidate_shortfall_after_proof_disproof": shortfall_after,
+        "preferred_family_order": [str(row.get("family")) for row in rows[:bounded_limit]],
+        "rows": rows[:bounded_limit],
+    }
+
+
+
 def _paper_canary_row(row: Any) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {
@@ -5461,6 +5606,7 @@ def _build_money_extraction_blocker_plan(
     non_quarantined_family_offline_recalibration_package: Mapping[str, Any] | None = None,
     non_quarantined_family_offline_recalibration_experiment_results_package: Mapping[str, Any] | None = None,
     non_quarantined_recalibration_residual_gap_repair_package: Mapping[str, Any] | None = None,
+    non_quarantined_residual_gap_repair_proof_disproof_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -5515,6 +5661,16 @@ def _build_money_extraction_blocker_plan(
     )
     non_quarantined_residual_gap_repair_active = (
         _as_int(non_quarantined_residual_gap_repair, "repair_candidate_count") > 0
+    )
+    non_quarantined_proof_disproof = (
+        non_quarantined_residual_gap_repair_proof_disproof_package
+        if isinstance(non_quarantined_residual_gap_repair_proof_disproof_package, Mapping)
+        else {}
+    )
+    non_quarantined_proof_disproof_action = str(non_quarantined_proof_disproof.get("required_next_action") or "")
+    non_quarantined_proof_disproof_active = bool(
+        non_quarantined_proof_disproof.get("experiment_status")
+        or _as_int(non_quarantined_proof_disproof, "repair_lane_count") > 0
     )
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
@@ -5574,6 +5730,14 @@ def _build_money_extraction_blocker_plan(
         and non_quarantined_residual_gap_repair_action
     ):
         paper_pnl_next_action = non_quarantined_residual_gap_repair_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and non_quarantined_proof_disproof_active
+        and non_quarantined_proof_disproof_action
+    ):
+        paper_pnl_next_action = non_quarantined_proof_disproof_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -5682,6 +5846,21 @@ def _build_money_extraction_blocker_plan(
                 ),
                 "non_quarantined_residual_gap_repair_preferred_family_order": _string_list(
                     non_quarantined_residual_gap_repair.get("preferred_family_order", [])
+                ),
+                "non_quarantined_residual_gap_proof_disproof_status": non_quarantined_proof_disproof.get(
+                    "experiment_status"
+                ),
+                "non_quarantined_residual_gap_proof_disproof_lane_count": _as_int(
+                    non_quarantined_proof_disproof,
+                    "repair_lane_count",
+                ),
+                "non_quarantined_residual_gap_proof_disproof_ready_count": _as_int(
+                    non_quarantined_proof_disproof,
+                    "paper_candidate_pool_additions_ready_count",
+                ),
+                "non_quarantined_residual_gap_proof_disproof_shortfall": _as_int(
+                    non_quarantined_proof_disproof,
+                    "candidate_shortfall_after_proof_disproof",
                 ),
             },
             "blockers": paper_pnl_blockers,
@@ -6643,6 +6822,13 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             ),
         )
     )
+    non_quarantined_residual_gap_repair_proof_disproof_package = (
+        _build_non_quarantined_residual_gap_repair_proof_disproof_package(
+            non_quarantined_recalibration_residual_gap_repair_package=(
+                non_quarantined_recalibration_residual_gap_repair_package
+            ),
+        )
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -6686,6 +6872,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         non_quarantined_recalibration_residual_gap_repair_package=(
             non_quarantined_recalibration_residual_gap_repair_package
+        ),
+        non_quarantined_residual_gap_repair_proof_disproof_package=(
+            non_quarantined_residual_gap_repair_proof_disproof_package
         ),
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
@@ -6780,6 +6969,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         "non_quarantined_recalibration_residual_gap_repair_package": (
             non_quarantined_recalibration_residual_gap_repair_package
+        ),
+        "non_quarantined_residual_gap_repair_proof_disproof_package": (
+            non_quarantined_residual_gap_repair_proof_disproof_package
         ),
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
