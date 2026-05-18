@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1089,6 +1090,29 @@ def _forecast_repair_priority_rows_from_repair_rows(rows: object, *, limit: int 
                 "live_execution_authorized": False,
             }
         )
+        shadow = row.get("shadow_calibration")
+        if isinstance(shadow, Mapping):
+            current = priority[-1]
+            remaining = shadow.get("shadow_remaining_gaps")
+            if isinstance(remaining, Mapping):
+                current["shadow_remaining_gaps"] = dict(remaining)
+            primary_remaining = _strict_text(shadow.get("shadow_primary_remaining_gap"))
+            if primary_remaining:
+                current["shadow_primary_remaining_gap"] = primary_remaining
+            shadow_gap_score = _snapshot_finite_float(shadow.get("shadow_remaining_gap_score"))
+            if shadow_gap_score is not None:
+                current["shadow_remaining_gap_score"] = round(shadow_gap_score, 6)
+            after_cost_shadow = shadow.get("after_cost_shadow")
+            if isinstance(after_cost_shadow, Mapping):
+                after_label = _strict_text(after_cost_shadow.get("candidate_label"))
+                if after_label:
+                    current["after_cost_shadow_candidate_label"] = after_label
+                reduction_bps = _snapshot_finite_float(after_cost_shadow.get("net_pnl_delta_gap_reduction_bps"))
+                if reduction_bps is not None:
+                    current["after_cost_shadow_net_gap_reduction_bps"] = round(reduction_bps, 6)
+                remaining_net_bps = _snapshot_finite_float(after_cost_shadow.get("shadow_net_pnl_delta_gap_bps"))
+                if remaining_net_bps is not None:
+                    current["after_cost_shadow_remaining_net_gap_bps"] = round(remaining_net_bps, 6)
     priority.sort(
         key=lambda row: (
             -float(row.get("shadow_gap_reduction_score") or 0.0),
@@ -1118,12 +1142,46 @@ def _forecast_repair_priority_rows_by_family(
                 continue
             sanitized = _reprobe_row(row)
             segment = str(sanitized.get("segment") or "")
+            previous = next(
+                (
+                    current
+                    for current in by_family.get(family, [])
+                    if str(current.get("segment") or "") == segment
+                ),
+                {},
+            )
+            supplemental_keys = (
+                "total_repair_gap_score",
+                "shadow_gap_reduction_score",
+                "residual_repair_gap_score",
+                "shadow_calibration_candidate_label",
+                "shadow_calibration_shadow_accepted",
+                "shadow_remaining_gaps",
+                "shadow_primary_remaining_gap",
+                "shadow_remaining_gap_score",
+                "after_cost_shadow_candidate_label",
+                "after_cost_shadow_net_gap_reduction_bps",
+                "after_cost_shadow_remaining_net_gap_bps",
+            )
+            supplemental: dict[str, Any] = {}
+            for key in supplemental_keys:
+                if key not in previous or key in sanitized:
+                    continue
+                value = previous.get(key)
+                if value in (None, "", [], {}):
+                    continue
+                if isinstance(value, bool) and value is False:
+                    continue
+                if isinstance(value, int | float) and not isinstance(value, bool) and float(value) == 0.0:
+                    continue
+                supplemental[key] = value
+            merged = {**sanitized, **supplemental}
             existing = [
                 current
                 for current in by_family.get(family, [])
                 if str(current.get("segment") or "") != segment
             ]
-            by_family[family] = [sanitized, *existing]
+            by_family[family] = [merged, *existing]
 
     return {family: by_family[family][:3] for family in sorted(by_family)}
 
@@ -1573,6 +1631,143 @@ def _build_broad_same_venue_reprobe_summary(payload: Mapping[str, Any]) -> dict[
         "after_cost_segment_rollups": _reprobe_after_cost_segment_rollups(payload),
         "blocker_counts": _as_dict(payload, "blocker_counts"),
         "rows": [_reprobe_row(row) for row in rows[:3]] if isinstance(rows, list) else [],
+    }
+
+
+def _reprobe_first_finite(row: Mapping[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        value = _snapshot_finite_float(row.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _reprobe_row_repair_buckets(row: Mapping[str, Any]) -> list[str]:
+    blockers = set(_string_list(row.get("fill_realism_blockers", [])))
+    buckets: list[str] = []
+    requested_notional = _reprobe_first_finite(row, "requested_notional", "notional_usd")
+    if requested_notional is None or requested_notional <= 0.0 or "missing_requested_notional" in blockers:
+        buckets.append("missing_requested_notional")
+
+    fair_value = _snapshot_finite_float(row.get("fair_value_probability"))
+    if row.get("fair_value_probability_available") is not True or fair_value is None:
+        buckets.append("missing_strict_fv_linkage")
+
+    if requested_notional is not None and requested_notional > 0.0 and row.get("fair_value_probability_available") is True:
+        fee = _snapshot_finite_float(row.get("taker_fee_bps"))
+        slippage = _snapshot_finite_float(row.get("slippage_bps"))
+        if fee is None or fee < 0.0 or slippage is None or slippage < 0.0:
+            buckets.append("missing_or_sloppy_cost_inputs")
+
+    spread = _snapshot_finite_float(row.get("spread_bps"))
+    max_spread = _snapshot_finite_float(row.get("max_spread_bps")) or 500.0
+    if "wide_spread" in blockers or (spread is not None and spread > max_spread):
+        buckets.append("wide_spread")
+
+    capacity = _reprobe_first_finite(row, "capacity_notional_p10", "max_safe_order_size")
+    if "capacity_constrained" in blockers or "low_capacity" in blockers or (
+        requested_notional is not None and requested_notional > 0.0 and capacity is not None and capacity < requested_notional
+    ):
+        buckets.append("low_capacity")
+
+    net_edge = _snapshot_finite_float(row.get("net_after_cost_edge_bps"))
+    if row.get("after_cost_edge_available") is True and (row.get("after_cost_edge_positive") is not True or net_edge is None or net_edge <= 0.0):
+        buckets.append("non_positive_after_cost_edge")
+
+    if not buckets and row.get("after_cost_edge_positive") is not True:
+        buckets.append("unknown_reprobe_blocker")
+    return list(dict.fromkeys(buckets))
+
+
+def _build_same_venue_reprobe_repair_queue(
+    broad_same_venue_reprobe: Mapping[str, Any],
+    *,
+    source_payload: Mapping[str, Any] | None = None,
+    limit: int = 5,
+) -> dict[str, Any]:
+    source = source_payload or broad_same_venue_reprobe
+    rows_raw = source.get("rows", [])
+    repair_rows: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    if isinstance(rows_raw, list):
+        for raw in rows_raw:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _reprobe_row(raw)
+            buckets = _reprobe_row_repair_buckets(clean)
+            if not buckets:
+                continue
+            for bucket in buckets:
+                counts[bucket] = counts.get(bucket, 0) + 1
+            repair_rows.append(
+                {
+                    "candidate_key": clean.get("candidate_key"),
+                    "family": clean.get("family"),
+                    "market_id": clean.get("market_id"),
+                    "token_id": clean.get("token_id"),
+                    "trade_side": clean.get("trade_side") or clean.get("side"),
+                    "repair_buckets": buckets,
+                    "fair_value_probability_unavailable_reason": clean.get("fair_value_probability_unavailable_reason"),
+                    "fill_realism_blockers": _string_list(clean.get("fill_realism_blockers", [])),
+                    "spread_bps": _snapshot_finite_float(clean.get("spread_bps")),
+                    "requested_notional": _reprobe_first_finite(clean, "requested_notional", "notional_usd"),
+                    "capacity_notional_p10": _snapshot_finite_float(clean.get("capacity_notional_p10")),
+                    "max_safe_order_size": _snapshot_finite_float(clean.get("max_safe_order_size")),
+                    "taker_fee_bps": _snapshot_finite_float(clean.get("taker_fee_bps")),
+                    "slippage_bps": _snapshot_finite_float(clean.get("slippage_bps")),
+                    "net_after_cost_edge_bps": _snapshot_finite_float(clean.get("net_after_cost_edge_bps")),
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
+
+    priority = [
+        "missing_requested_notional",
+        "missing_strict_fv_linkage",
+        "missing_or_sloppy_cost_inputs",
+        "wide_spread",
+        "low_capacity",
+        "non_positive_after_cost_edge",
+        "unknown_reprobe_blocker",
+    ]
+    primary = next((bucket for bucket in priority if counts.get(bucket, 0) > 0), None)
+    action_by_bucket = {
+        "missing_requested_notional": "repair_reprobe_requested_notional_before_ev_review",
+        "missing_strict_fv_linkage": "repair_reprobe_strict_fv_linkage_before_after_cost_ev",
+        "missing_or_sloppy_cost_inputs": "repair_reprobe_fee_slippage_cost_inputs_before_ev_review",
+        "wide_spread": "filter_or_reprobe_tighter_spread_candidates_before_ev_review",
+        "low_capacity": "repair_reprobe_capacity_or_reduce_intended_notional_before_ev_review",
+        "non_positive_after_cost_edge": "recompute_after_cost_ev_or_drop_non_positive_reprobe_candidates",
+        "unknown_reprobe_blocker": "inspect_reprobe_rows_before_ev_review",
+    }
+    return {
+        "version": 1,
+        "schema_version": "same_venue_reprobe_repair_queue_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "artifact_present": broad_same_venue_reprobe.get("artifact_present") is True,
+        "candidate_count": _as_int(broad_same_venue_reprobe, "candidate_count"),
+        "fresh_quote_candidate_count": _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count"),
+        "fair_value_available_count": _as_int(broad_same_venue_reprobe, "fair_value_available_count"),
+        "after_cost_edge_available_count": _as_int(broad_same_venue_reprobe, "after_cost_edge_available_count"),
+        "positive_after_cost_edge_count": _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count"),
+        "repair_bucket_counts": {bucket: counts[bucket] for bucket in priority if counts.get(bucket, 0) > 0},
+        "primary_repair_bucket": primary,
+        "required_next_action": action_by_bucket.get(primary or "", "wait_for_broad_same_venue_reprobe_artifact"),
+        "source_aggregate_blockers": {
+            "fill_realism_blocker_counts": _as_dict(broad_same_venue_reprobe, "fill_realism_blocker_counts"),
+            "fair_value_unavailable_reason_counts": _as_dict(
+                broad_same_venue_reprobe, "fair_value_unavailable_reason_counts"
+            ),
+        },
+        "repair_rows": repair_rows[: max(0, int(limit))],
     }
 
 
@@ -2411,7 +2606,7 @@ def _build_paper_only_monetization_shortlist_review_package(
     raw_rows = positive_after_cost_edge_verification_report.get("rows", [])
     rows: list[dict[str, Any]] = []
     if isinstance(raw_rows, list):
-        for raw in raw_rows[:3]:
+        for raw in raw_rows[:5]:
             if not isinstance(raw, Mapping):
                 continue
             if raw.get("after_cost_validation_status") != "positive_after_cost_edge_verified_fail_closed":
@@ -2475,7 +2670,7 @@ def _build_manual_paper_review_authorization_boundary(
     raw_rows = paper_only_shortlist_review_package.get("rows", [])
     rows: list[dict[str, Any]] = []
     if isinstance(raw_rows, list):
-        for raw in raw_rows[:3]:
+        for raw in raw_rows[:5]:
             if not isinstance(raw, Mapping):
                 continue
             if raw.get("after_cost_validation_status") != "paper_only_shortlist_review_ready_fail_closed":
@@ -2543,11 +2738,41 @@ def _build_paper_only_canary_authorization_package(
     *,
     manual_paper_review_authorization_boundary: Mapping[str, Any],
     strict_fv_gate: Mapping[str, Any],
+    paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_rows = manual_paper_review_authorization_boundary.get("rows", [])
     rows: list[dict[str, Any]] = []
+    quarantined_rows: list[dict[str, Any]] = []
     strict_gate_ready = strict_fv_gate.get("ready") is True
-    minimum_positive_expectation_candidate_count = 2
+    # Align the paper-only canary batch with the downstream Paper PnL / LCB gate.
+    # A two-candidate package can be useful as advisory evidence, but it can never
+    # satisfy the current five-row LCB/concentration review. Fail closed here so
+    # operators expand the offline-positive candidate pool before rerunning paper.
+    minimum_positive_expectation_candidate_count = 5
+    repair_plan = paper_candidate_quality_repair_plan if isinstance(paper_candidate_quality_repair_plan, Mapping) else {}
+    quarantined_negative_segments: set[str] = set()
+    quarantined_negative_families: set[str] = set()
+    if repair_plan.get("candidate_quality_repair_required") is True:
+        raw_quarantine_keys = repair_plan.get("negative_segment_quarantine_keys", [])
+        if isinstance(raw_quarantine_keys, list):
+            quarantined_negative_segments.update(
+                segment for segment in (_strict_text(item) for item in raw_quarantine_keys) if segment
+            )
+        raw_family_quarantine_keys = repair_plan.get("negative_family_quarantine_keys", [])
+        if isinstance(raw_family_quarantine_keys, list):
+            quarantined_negative_families.update(
+                family for family in (_strict_text(item) for item in raw_family_quarantine_keys) if family
+            )
+        raw_repair_rows = repair_plan.get("segment_repair_rows", [])
+        if isinstance(raw_repair_rows, list):
+            for repair_row in raw_repair_rows:
+                if not isinstance(repair_row, Mapping):
+                    continue
+                if str(repair_row.get("repair_bucket") or "") != "negative_paper_pnl_segment":
+                    continue
+                segment = _strict_text(repair_row.get("segment"))
+                if segment:
+                    quarantined_negative_segments.add(segment)
     if isinstance(raw_rows, list) and strict_gate_ready:
         for raw in raw_rows:
             if not isinstance(raw, Mapping):
@@ -2582,8 +2807,33 @@ def _build_paper_only_canary_authorization_package(
                 "bounded_paper_canary_execution",
                 "post_run_manual_review",
             ]
+            segment = _strict_text(clean.get("segment"))
+            family = _strict_text(clean.get("family")) or _repair_family_from_segment(clean)
+            if segment and segment in quarantined_negative_segments:
+                clean["paper_canary_status"] = "quarantined_negative_paper_pnl_segment"
+                clean["after_cost_validation_status"] = "paper_canary_segment_quarantined_after_negative_paper_pnl"
+                clean["required_repair"] = "disable_or_recalibrate_segment_before_more_paper"
+                quarantined_rows.append(clean)
+                continue
+            if family and family in quarantined_negative_families:
+                clean["paper_canary_status"] = "quarantined_negative_paper_pnl_family"
+                clean["after_cost_validation_status"] = "paper_canary_family_quarantined_after_negative_paper_pnl"
+                clean["required_repair"] = "disable_or_recalibrate_family_before_more_paper"
+                quarantined_rows.append(clean)
+                continue
             rows.append(clean)
-    package_ready = len(rows) >= minimum_positive_expectation_candidate_count
+    quarantine_created_pool_shortfall = bool(quarantined_rows and len(rows) < minimum_positive_expectation_candidate_count)
+    blockers: list[str] = []
+    if quarantine_created_pool_shortfall:
+        blockers.extend(
+            [
+                "negative_paper_pnl_segments_quarantined",
+                "candidate_count_below_minimum_after_negative_segment_quarantine",
+            ]
+        )
+        if any(row.get("paper_canary_status") == "quarantined_negative_paper_pnl_family" for row in quarantined_rows):
+            blockers.insert(1, "negative_paper_pnl_families_quarantined")
+    package_ready = len(rows) >= minimum_positive_expectation_candidate_count and not blockers
     capped_candidate_count = len(rows)
     caps = {
         "max_candidate_count": capped_candidate_count,
@@ -2644,9 +2894,13 @@ def _build_paper_only_canary_authorization_package(
         "required_next_action": "await_explicit_user_paper_authorization_for_bounded_canary"
         if package_ready
         else (
-            "expand_positive_expectation_candidate_pool_offline"
-            if rows
-            else "repair_strict_fv_gate_or_manual_paper_boundary_first"
+            "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+            if quarantine_created_pool_shortfall
+            else (
+                "expand_positive_expectation_candidate_pool_offline"
+                if rows
+                else "repair_strict_fv_gate_or_manual_paper_boundary_first"
+            )
         ),
         "positive_expectation_contract": {
             "guarantee_scope": "offline_evidence_positive_after_cost_expectation_not_profit_guarantee",
@@ -2667,7 +2921,616 @@ def _build_paper_only_canary_authorization_package(
         "runbook": runbook,
         "stop_conditions": stop_conditions,
         "audit_schema": audit_schema,
+        "quarantined_candidate_count": len(quarantined_rows),
+        "quarantined_negative_segment_candidate_count": sum(
+            1 for row in quarantined_rows if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_segment"
+        ),
+        "quarantined_negative_segments": sorted(
+            {
+                str(row.get("segment"))
+                for row in quarantined_rows
+                if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_segment"
+                and row.get("segment")
+            }
+        ),
+        "quarantined_negative_family_candidate_count": sum(
+            1 for row in quarantined_rows if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_family"
+        ),
+        "quarantined_negative_families": sorted(
+            {
+                str(row.get("family") or _repair_family_from_segment(row))
+                for row in quarantined_rows
+                if row.get("paper_canary_status") == "quarantined_negative_paper_pnl_family"
+                and (row.get("family") or _repair_family_from_segment(row))
+            }
+        ),
+        "blockers": blockers,
+        "quarantined_rows": quarantined_rows,
         "rows": rows,
+    }
+
+
+def _post_quarantine_repair_row(raw: Mapping[str, Any], *, source: str) -> dict[str, Any]:
+    clean = _reprobe_row(raw)
+    family = _repair_family_from_segment(clean)
+    if family:
+        clean["family"] = family
+    clean["advisory_only"] = True
+    clean["not_for_runtime_policy"] = True
+    clean["runtime_policy_eligible"] = False
+    clean["runtime_policy_changed"] = False
+    clean["paper_execution_authorized"] = False
+    clean["live_execution_authorized"] = False
+    clean["repair_source"] = source
+    return clean
+
+
+def _build_post_quarantine_candidate_pool_repair_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_candidate_quality_repair_plan: Mapping[str, Any],
+    forecast_scorecard_repair: Mapping[str, Any],
+    same_venue_reprobe_repair_queue: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    current_count = _as_int(paper_only_canary_authorization_package, "candidate_count")
+    minimum_count = _as_int(
+        paper_only_canary_authorization_package,
+        "minimum_positive_expectation_candidate_count",
+    )
+    if minimum_count <= 0:
+        minimum_count = 5
+    candidate_shortfall = max(0, minimum_count - current_count)
+    blocked_by_quarantine = (
+        str(paper_only_canary_authorization_package.get("required_next_action") or "")
+        == "repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine"
+    )
+
+    negative_families = {
+        family
+        for family in (
+            _strict_text(item)
+            for item in paper_candidate_quality_repair_plan.get("negative_family_quarantine_keys", [])
+            if isinstance(paper_candidate_quality_repair_plan.get("negative_family_quarantine_keys", []), list)
+        )
+        if family
+    }
+    package_families = paper_only_canary_authorization_package.get("quarantined_negative_families", [])
+    if isinstance(package_families, list):
+        negative_families.update(family for family in (_strict_text(item) for item in package_families) if family)
+
+    negative_segments = {
+        segment
+        for segment in (
+            _strict_text(item)
+            for item in paper_candidate_quality_repair_plan.get("negative_segment_quarantine_keys", [])
+            if isinstance(paper_candidate_quality_repair_plan.get("negative_segment_quarantine_keys", []), list)
+        )
+        if segment
+    }
+
+    priority_by_family = forecast_scorecard_repair.get("repair_priority_rows_by_family", {})
+    if not isinstance(priority_by_family, Mapping):
+        priority_by_family = {}
+
+    non_quarantined_rows: list[dict[str, Any]] = []
+    quarantined_rows: list[dict[str, Any]] = []
+    for family_key, raw_rows in priority_by_family.items():
+        family = _strict_text(family_key)
+        if not family or not isinstance(raw_rows, list):
+            continue
+        for raw in raw_rows[:1]:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="forecast_scorecard_repair")
+            row_family = _strict_text(clean.get("family")) or family
+            clean["family"] = row_family
+            segment = _strict_text(clean.get("segment"))
+            if row_family in negative_families or (segment and segment in negative_segments):
+                clean["post_quarantine_pool_repair_status"] = "blocked_negative_paper_pnl_quarantine"
+                quarantined_rows.append(clean)
+            else:
+                clean["post_quarantine_pool_repair_status"] = "non_quarantined_candidate_family_repair_ready"
+                non_quarantined_rows.append(clean)
+
+    reprobe_rows: list[dict[str, Any]] = []
+    raw_reprobe_rows = same_venue_reprobe_repair_queue.get("repair_rows", [])
+    if isinstance(raw_reprobe_rows, list):
+        for raw in raw_reprobe_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="same_venue_reprobe_repair_queue")
+            family = _strict_text(clean.get("family"))
+            segment = _strict_text(clean.get("segment"))
+            if (family and family in negative_families) or (segment and segment in negative_segments):
+                continue
+            clean["post_quarantine_pool_repair_status"] = "non_quarantined_reprobe_repair_candidate"
+            reprobe_rows.append(clean)
+
+    if candidate_shortfall <= 0 and not blocked_by_quarantine:
+        required_next_action = "candidate_pool_lcb_floor_available_after_quarantine"
+        strategy = "continue_paper_lcb_gate_without_negative_family_reuse"
+    elif non_quarantined_rows:
+        required_next_action = "repair_non_quarantined_candidate_families_before_more_paper_sampling"
+        strategy = "expand_via_non_quarantined_families_not_losing_family_reuse"
+    elif reprobe_rows:
+        required_next_action = str(
+            same_venue_reprobe_repair_queue.get("required_next_action")
+            or "repair_same_venue_reprobe_before_candidate_pool_expansion"
+        )
+        strategy = "repair_same_venue_reprobe_to_create_new_non_quarantined_candidates"
+    else:
+        required_next_action = "run_new_family_discovery_or_recalibrate_negative_families_offline"
+        strategy = "discover_new_families_before_reusing_negative_paper_pnl_families"
+
+    bounded_limit = max(0, int(limit))
+    return {
+        "version": 1,
+        "schema_version": "post_quarantine_candidate_pool_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "negative_family_reuse_allowed": False,
+        "quarantine_created_pool_shortfall": bool(blocked_by_quarantine and candidate_shortfall > 0),
+        "current_candidate_count": current_count,
+        "minimum_positive_expectation_candidate_count": minimum_count,
+        "candidate_shortfall": candidate_shortfall,
+        "quarantined_candidate_count": _as_int(
+            paper_only_canary_authorization_package,
+            "quarantined_candidate_count",
+        ),
+        "quarantined_negative_segment_candidate_count": _as_int(
+            paper_only_canary_authorization_package,
+            "quarantined_negative_segment_candidate_count",
+        ),
+        "quarantined_negative_family_candidate_count": _as_int(
+            paper_only_canary_authorization_package,
+            "quarantined_negative_family_candidate_count",
+        ),
+        "negative_family_quarantine_keys": sorted(negative_families),
+        "negative_segment_quarantine_keys": sorted(negative_segments),
+        "non_quarantined_repair_candidate_count": len(non_quarantined_rows),
+        "quarantined_repair_candidate_count": len(quarantined_rows),
+        "same_venue_reprobe_repair_candidate_count": len(reprobe_rows),
+        "recommended_strategy": strategy,
+        "required_next_action": required_next_action,
+        "non_quarantined_repair_rows": non_quarantined_rows[:bounded_limit],
+        "quarantined_repair_rows": quarantined_rows[:bounded_limit],
+        "same_venue_reprobe_repair_rows": reprobe_rows[:bounded_limit],
+    }
+
+
+def _offline_recalibration_experiment_for_action(action: str) -> tuple[str, str, int]:
+    if action == "recalibrate_probability_baseline_offline":
+        return (
+            "probability_baseline_recalibration",
+            "blocked_pending_probability_baseline_recalibration",
+            0,
+        )
+    if action == "recalibrate_probability_then_after_cost_baseline_offline":
+        return (
+            "probability_then_after_cost_recalibration",
+            "blocked_pending_after_cost_economics_repair",
+            1,
+        )
+    if action == "audit_after_cost_baseline_offline":
+        return ("after_cost_baseline_audit", "blocked_pending_after_cost_economics_repair", 2)
+    return ("inspect_segment_evidence", "blocked_pending_segment_evidence_inspection", 3)
+
+
+def _build_non_quarantined_family_offline_recalibration_package(
+    *,
+    post_quarantine_candidate_pool_repair_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    forecast_rows_raw = post_quarantine_candidate_pool_repair_package.get("non_quarantined_repair_rows", [])
+    reprobe_rows_raw = post_quarantine_candidate_pool_repair_package.get("same_venue_reprobe_repair_rows", [])
+    reprobe_by_family: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(reprobe_rows_raw, list):
+        for raw in reprobe_rows_raw:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="same_venue_reprobe_repair_queue")
+            family = _strict_text(clean.get("family"))
+            if family:
+                reprobe_by_family.setdefault(family, []).append(clean)
+
+    family_rows: list[dict[str, Any]] = []
+    if isinstance(forecast_rows_raw, list):
+        for raw in forecast_rows_raw:
+            if not isinstance(raw, Mapping):
+                continue
+            clean = _post_quarantine_repair_row(raw, source="forecast_scorecard_repair")
+            family = _strict_text(clean.get("family"))
+            if not family:
+                continue
+            action = _strict_text(clean.get("repair_action"))
+            experiment, status, priority = _offline_recalibration_experiment_for_action(action)
+            reprobe_rows = reprobe_by_family.get(family, [])
+            row = {
+                "family": family,
+                "segment": clean.get("segment"),
+                "horizon": clean.get("horizon"),
+                "rows": clean.get("rows"),
+                "repair_action": action,
+                "repair_focus": clean.get("repair_focus"),
+                "primary_repair_gap": clean.get("primary_repair_gap"),
+                "total_repair_gap_score": _snapshot_finite_float(clean.get("total_repair_gap_score")),
+                "shadow_gap_reduction_score": _snapshot_finite_float(clean.get("shadow_gap_reduction_score")),
+                "residual_repair_gap_score": _snapshot_finite_float(clean.get("residual_repair_gap_score")),
+                "recommended_offline_experiment": experiment,
+                "pool_inclusion_status": status,
+                "shadow_calibration_candidate_label": clean.get("shadow_calibration_candidate_label"),
+                "shadow_calibration_shadow_accepted": clean.get("shadow_calibration_shadow_accepted") is True,
+                "shadow_remaining_gaps": dict(clean.get("shadow_remaining_gaps", {}))
+                if isinstance(clean.get("shadow_remaining_gaps"), Mapping)
+                else {},
+                "same_venue_reprobe_candidate_count": len(reprobe_rows),
+                "same_venue_reprobe_repair_buckets": sorted(
+                    {
+                        str(bucket)
+                        for reprobe in reprobe_rows
+                        for bucket in (
+                            reprobe.get("repair_buckets", []) if isinstance(reprobe.get("repair_buckets"), list) else []
+                        )
+                        if isinstance(bucket, str) and bucket
+                    }
+                ),
+                "paper_candidate_pool_additions_ready_count": 0,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "runtime_policy_eligible": False,
+                "runtime_policy_changed": False,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "ready_for_live_submit": False,
+                "ready_to_load_funds": False,
+                "trading_ready": False,
+                "_priority": priority,
+            }
+            after_label = _strict_text(clean.get("after_cost_shadow_candidate_label"))
+            if after_label:
+                row["after_cost_shadow_candidate_label"] = after_label
+            remaining_net_bps = _snapshot_finite_float(clean.get("after_cost_shadow_remaining_net_gap_bps"))
+            if remaining_net_bps is not None:
+                row["after_cost_shadow_remaining_net_gap_bps"] = round(remaining_net_bps, 6)
+            reduction_bps = _snapshot_finite_float(clean.get("after_cost_shadow_net_gap_reduction_bps"))
+            if reduction_bps is not None:
+                row["after_cost_shadow_net_gap_reduction_bps"] = round(reduction_bps, 6)
+            family_rows.append(row)
+
+    family_rows.sort(
+        key=lambda row: (
+            -int(row.get("same_venue_reprobe_candidate_count", 0) or 0),
+            _snapshot_finite_float(row.get("residual_repair_gap_score"))
+            if _snapshot_finite_float(row.get("residual_repair_gap_score")) is not None
+            else math.inf,
+            int(row.get("_priority", 99)),
+            -_as_int(row, "rows"),
+            str(row.get("family") or ""),
+            str(row.get("segment") or ""),
+        )
+    )
+    for row in family_rows:
+        row.pop("_priority", None)
+
+    bounded_limit = max(0, int(limit))
+    visible_rows = family_rows[:bounded_limit]
+    candidate_shortfall = _as_int(post_quarantine_candidate_pool_repair_package, "candidate_shortfall")
+    ready_additions = sum(_as_int(row, "paper_candidate_pool_additions_ready_count") for row in family_rows)
+    if family_rows:
+        required_next_action = "run_non_quarantined_family_offline_recalibration_experiments"
+        status = "blocked_pending_non_quarantined_offline_recalibration"
+    else:
+        required_next_action = "discover_new_non_quarantined_candidate_families_offline"
+        status = "blocked_no_non_quarantined_recalibration_targets"
+    return {
+        "version": 1,
+        "schema_version": "non_quarantined_family_offline_recalibration_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": post_quarantine_candidate_pool_repair_package.get("schema_version"),
+        "quarantine_created_pool_shortfall": post_quarantine_candidate_pool_repair_package.get(
+            "quarantine_created_pool_shortfall"
+        )
+        is True,
+        "current_candidate_count": _as_int(post_quarantine_candidate_pool_repair_package, "current_candidate_count"),
+        "minimum_positive_expectation_candidate_count": _as_int(
+            post_quarantine_candidate_pool_repair_package,
+            "minimum_positive_expectation_candidate_count",
+        ),
+        "candidate_shortfall_before_package": candidate_shortfall,
+        "paper_candidate_pool_additions_ready_count": ready_additions,
+        "candidate_shortfall_after_package": max(0, candidate_shortfall - ready_additions),
+        "family_candidate_count": len(family_rows),
+        "preferred_family_order": [str(row.get("family")) for row in visible_rows],
+        "family_rows": visible_rows,
+    }
+
+
+def _positive_recalibration_gaps(row: Mapping[str, Any]) -> dict[str, float]:
+    gaps: dict[str, float] = {}
+    raw_gaps = row.get("shadow_remaining_gaps", {})
+    if isinstance(raw_gaps, Mapping):
+        for key in ("brier_improvement_gap", "log_loss_improvement_gap", "net_pnl_delta_gap_bps"):
+            value = _snapshot_finite_float(raw_gaps.get(key))
+            if value is not None and value > 0.0:
+                gaps[key] = round(value, 6)
+    after_cost_gap = _snapshot_finite_float(row.get("after_cost_shadow_remaining_net_gap_bps"))
+    if after_cost_gap is not None and after_cost_gap > 0.0:
+        gaps["after_cost_shadow_remaining_net_gap_bps"] = round(after_cost_gap, 6)
+    return gaps
+
+
+def _offline_recalibration_result_status(gaps: Mapping[str, float]) -> str:
+    probability_blocked = any(
+        key in gaps for key in ("brier_improvement_gap", "log_loss_improvement_gap")
+    )
+    after_cost_blocked = any(
+        key in gaps for key in ("net_pnl_delta_gap_bps", "after_cost_shadow_remaining_net_gap_bps")
+    )
+    if probability_blocked and after_cost_blocked:
+        return "failed_closed_residual_probability_and_after_cost_gaps"
+    if probability_blocked:
+        return "failed_closed_residual_probability_gap"
+    if after_cost_blocked:
+        return "failed_closed_residual_after_cost_gap"
+    return "passed_offline_recalibration_pending_strict_gate_verification"
+
+
+def _build_non_quarantined_family_offline_recalibration_experiment_results_package(
+    *,
+    non_quarantined_family_offline_recalibration_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    raw_rows = non_quarantined_family_offline_recalibration_package.get("family_rows", [])
+    rows: list[dict[str, Any]] = []
+    residual_gap_counts: dict[str, int] = {}
+    if isinstance(raw_rows, list):
+        for raw in raw_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            family = _strict_text(raw.get("family"))
+            if not family:
+                continue
+            gaps = _positive_recalibration_gaps(raw)
+            for key in gaps:
+                residual_gap_counts[key] = residual_gap_counts.get(key, 0) + 1
+            status = _offline_recalibration_result_status(gaps)
+            passed = status == "passed_offline_recalibration_pending_strict_gate_verification"
+            rows.append(
+                {
+                    "family": family,
+                    "segment": raw.get("segment"),
+                    "horizon": raw.get("horizon"),
+                    "recommended_offline_experiment": raw.get("recommended_offline_experiment"),
+                    "experiment_result_basis": "current_shadow_recalibration_diagnostics",
+                    "experiment_run_status": status,
+                    "offline_recalibration_passed": passed,
+                    "residual_gaps": gaps,
+                    "same_venue_reprobe_candidate_count": _as_int(raw, "same_venue_reprobe_candidate_count"),
+                    "paper_candidate_pool_additions_ready_count": 0,
+                    "required_downstream_validation": [
+                        "strict_fv_scorecard_acceptance",
+                        "positive_after_cost_edge_verification",
+                        "paper_only_shortlist_review",
+                    ],
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "runtime_policy_eligible": False,
+                    "runtime_policy_changed": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "ready_for_live_submit": False,
+                    "ready_to_load_funds": False,
+                    "trading_ready": False,
+                }
+            )
+
+    bounded_limit = max(0, int(limit))
+    visible_rows = rows[:bounded_limit]
+    attempted_count = len(rows)
+    passed_count = sum(1 for row in rows if row.get("offline_recalibration_passed") is True)
+    ready_additions = sum(_as_int(row, "paper_candidate_pool_additions_ready_count") for row in rows)
+    candidate_shortfall = _as_int(
+        non_quarantined_family_offline_recalibration_package,
+        "candidate_shortfall_after_package",
+    )
+    if attempted_count <= 0:
+        status = "blocked_no_non_quarantined_recalibration_experiments_to_run"
+        required_next_action = "discover_new_non_quarantined_candidate_families_offline"
+    elif passed_count > 0:
+        status = "blocked_pending_strict_gate_verification_after_offline_recalibration"
+        required_next_action = "verify_non_quarantined_recalibration_against_strict_fv_after_cost_gates"
+    else:
+        status = "blocked_offline_recalibration_residual_gaps"
+        required_next_action = "repair_non_quarantined_recalibration_residual_gaps_offline"
+    return {
+        "version": 1,
+        "schema_version": "non_quarantined_family_offline_recalibration_experiment_results_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": non_quarantined_family_offline_recalibration_package.get("schema_version"),
+        "experiment_attempted_count": attempted_count,
+        "experiment_passed_count": passed_count,
+        "experiment_failed_closed_count": attempted_count - passed_count,
+        "residual_gap_counts": dict(sorted(residual_gap_counts.items())),
+        "preferred_family_order": _string_list(
+            non_quarantined_family_offline_recalibration_package.get("preferred_family_order", [])
+        ),
+        "paper_candidate_pool_additions_ready_count": ready_additions,
+        "candidate_shortfall_before_experiments": candidate_shortfall,
+        "candidate_shortfall_after_experiments": max(0, candidate_shortfall - ready_additions),
+        "rows": visible_rows,
+    }
+
+
+def _residual_gap_repair_for_gap(gap_key: str) -> str:
+    if gap_key == "brier_improvement_gap":
+        return "brier_probability_baseline_repair"
+    if gap_key == "log_loss_improvement_gap":
+        return "log_loss_probability_tail_repair"
+    if gap_key in {"net_pnl_delta_gap_bps", "after_cost_shadow_remaining_net_gap_bps"}:
+        return "after_cost_net_pnl_repair"
+    return "inspect_residual_gap_offline"
+
+
+def _primary_residual_gap(gaps: Mapping[str, float]) -> str | None:
+    weighted: dict[str, float] = {}
+    for key, value in gaps.items():
+        finite = _snapshot_finite_float(value)
+        if finite is None or finite <= 0.0:
+            continue
+        weighted[key] = finite / 10_000.0 if key.endswith("_bps") else finite
+    if not weighted:
+        return None
+    return max(weighted.items(), key=lambda item: (item[1], item[0]))[0]
+
+
+def _row_residual_repair_action(repair_actions: list[str]) -> str:
+    probability = any(action in {"brier_probability_baseline_repair", "log_loss_probability_tail_repair"} for action in repair_actions)
+    after_cost = "after_cost_net_pnl_repair" in repair_actions
+    if probability and after_cost:
+        return "repair_probability_and_after_cost_residual_gaps_offline"
+    if probability:
+        return "repair_probability_residual_gaps_offline"
+    if after_cost:
+        return "repair_after_cost_residual_gaps_offline"
+    return "inspect_residual_gap_offline"
+
+
+def _build_non_quarantined_recalibration_residual_gap_repair_package(
+    *,
+    non_quarantined_family_offline_recalibration_experiment_results_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    raw_rows = non_quarantined_family_offline_recalibration_experiment_results_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    gap_repair_counts: dict[str, int] = {}
+    action_order = {
+        "brier_probability_baseline_repair": 0,
+        "log_loss_probability_tail_repair": 1,
+        "after_cost_net_pnl_repair": 2,
+        "inspect_residual_gap_offline": 3,
+    }
+    if isinstance(raw_rows, list):
+        for raw in raw_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            family = _strict_text(raw.get("family"))
+            if not family:
+                continue
+            raw_gaps = raw.get("residual_gaps", {})
+            gaps: dict[str, float] = {}
+            if isinstance(raw_gaps, Mapping):
+                for key, raw_value in raw_gaps.items():
+                    value = _snapshot_finite_float(raw_value)
+                    if isinstance(key, str) and key and value is not None and value > 0.0:
+                        gaps[key] = round(value, 6)
+            if not gaps:
+                continue
+            repairs = sorted(
+                {_residual_gap_repair_for_gap(key) for key in gaps},
+                key=lambda action: (action_order.get(action, 99), action),
+            )
+            for action in repairs:
+                gap_repair_counts[action] = gap_repair_counts.get(action, 0) + 1
+            primary_gap = _primary_residual_gap(gaps)
+            rows.append(
+                {
+                    "family": family,
+                    "segment": raw.get("segment"),
+                    "horizon": raw.get("horizon"),
+                    "residual_gaps": gaps,
+                    "primary_residual_gap": primary_gap,
+                    "required_residual_gap_repairs": repairs,
+                    "row_repair_action": _row_residual_repair_action(repairs),
+                    "same_venue_reprobe_candidate_count": _as_int(raw, "same_venue_reprobe_candidate_count"),
+                    "repair_status": "blocked_pending_offline_residual_gap_repair",
+                    "paper_candidate_pool_additions_ready_count": 0,
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "runtime_policy_eligible": False,
+                    "runtime_policy_changed": False,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "ready_for_live_submit": False,
+                    "ready_to_load_funds": False,
+                    "trading_ready": False,
+                }
+            )
+
+    rows.sort(
+        key=lambda row: (
+            -_as_int(row, "same_venue_reprobe_candidate_count"),
+            str(row.get("family") or ""),
+            str(row.get("segment") or ""),
+        )
+    )
+    bounded_limit = max(0, int(limit))
+    visible_rows = rows[:bounded_limit]
+    repair_candidate_count = len(rows)
+    candidate_shortfall = _as_int(
+        non_quarantined_family_offline_recalibration_experiment_results_package,
+        "candidate_shortfall_after_experiments",
+    )
+    if repair_candidate_count > 0:
+        status = "blocked_pending_non_quarantined_residual_gap_repair"
+        required_next_action = "run_non_quarantined_residual_gap_repair_experiments_offline"
+    else:
+        status = "blocked_no_non_quarantined_residual_gap_repairs"
+        required_next_action = "discover_new_non_quarantined_candidate_families_offline"
+    return {
+        "version": 1,
+        "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": non_quarantined_family_offline_recalibration_experiment_results_package.get(
+            "schema_version"
+        ),
+        "repair_candidate_count": repair_candidate_count,
+        "gap_repair_counts": {
+            action: gap_repair_counts[action]
+            for action in sorted(gap_repair_counts, key=lambda action: (action_order.get(action, 99), action))
+        },
+        "preferred_family_order": [str(row.get("family")) for row in visible_rows],
+        "paper_candidate_pool_additions_ready_count": 0,
+        "candidate_shortfall_before_repair_package": candidate_shortfall,
+        "candidate_shortfall_after_repair_package": candidate_shortfall,
+        "rows": visible_rows,
     }
 
 
@@ -2712,15 +3575,100 @@ def _paper_canary_row(row: Any) -> dict[str, Any]:
     return sanitized
 
 
+def _parse_utc_epoch_seconds(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).timestamp()
+
+
+def _markout_cycle_index(markout_cycle_payload: Mapping[str, Any]) -> tuple[float | None, dict[tuple[str, str, str], dict[str, float]]]:
+    cycle_epoch = _snapshot_finite_float(markout_cycle_payload.get("cycle_id"))
+    raw_rows = markout_cycle_payload.get("monetization_candidate_distribution_rows", [])
+    index: dict[tuple[str, str, str], dict[str, float]] = {}
+    if not isinstance(raw_rows, list):
+        return cycle_epoch, index
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        token_id = str(raw.get("token_id") or "").strip()
+        market_id = str(raw.get("market_id") or "").strip()
+        side = str(raw.get("trade_side") or raw.get("side") or "").strip().lower()
+        row_evidence: dict[str, float] = {}
+        markout_price = _snapshot_finite_float(raw.get("reference_price"))
+        if markout_price is None:
+            markout_price = _snapshot_finite_float(raw.get("entry_price"))
+        if markout_price is not None:
+            row_evidence["markout_price"] = markout_price
+        for capacity_key in ("capacity_notional_p10", "max_safe_order_size", "capacity_divergence_bps"):
+            value = _snapshot_finite_float(raw.get(capacity_key))
+            if value is not None:
+                row_evidence[capacity_key] = value
+        if token_id and market_id and side in {"buy", "sell"} and row_evidence:
+            index[(market_id, token_id, side)] = row_evidence
+    return cycle_epoch, index
+
+
+def _enrich_rows_with_later_cycle_markouts(
+    rows: list[dict[str, Any]], markout_cycle_payload: Mapping[str, Any] | None
+) -> list[dict[str, Any]]:
+    if not markout_cycle_payload:
+        return rows
+    cycle_epoch, index = _markout_cycle_index(markout_cycle_payload)
+    if cycle_epoch is None or not index:
+        return rows
+    enriched: list[dict[str, Any]] = []
+    for row in rows:
+        updated = dict(row)
+        decision_epoch = _parse_utc_epoch_seconds(updated.get("decision_timestamp_utc"))
+        if decision_epoch is not None and cycle_epoch > decision_epoch:
+            key = (
+                str(updated.get("market_id") or "").strip(),
+                str(updated.get("token_id") or "").strip(),
+                str(updated.get("side") or "").strip().lower(),
+            )
+            cycle_evidence = index.get(key)
+            if cycle_evidence is not None:
+                markout_price = cycle_evidence.get("markout_price")
+                if _snapshot_finite_float(updated.get("markout_price")) is None and markout_price is not None:
+                    updated["markout_price"] = markout_price
+                    updated["post_trade_markout_price"] = markout_price
+                    updated["markout_window_seconds"] = float(cycle_epoch - decision_epoch)
+                    updated["markout_source"] = "later_cycle_reference_price"
+                for capacity_key in ("capacity_notional_p10", "max_safe_order_size", "capacity_divergence_bps"):
+                    if _snapshot_finite_float(updated.get(capacity_key)) is None and capacity_key in cycle_evidence:
+                        updated[capacity_key] = cycle_evidence[capacity_key]
+        enriched.append(updated)
+    return enriched
+
+
 def _build_paper_canary_execution_evidence_package(
     *,
     paper_only_canary_authorization_package: Mapping[str, Any],
     paper_canary_execution_artifact: Mapping[str, Any],
+    markout_cycle_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     explicit_auth = paper_canary_execution_artifact.get("explicit_user_paper_authorization_recorded") is True
-    canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    source_canary_ready = paper_canary_execution_artifact.get("canary_package_ready") is True
+    canary_ready = (
+        paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+        or source_canary_ready
+    )
     raw_rows = paper_canary_execution_artifact.get("rows", [])
-    rows = [_paper_canary_row(row) for row in raw_rows] if isinstance(raw_rows, list) else []
+    raw_skipped_rows = paper_canary_execution_artifact.get("skipped_rows", [])
+    combined_raw_rows: list[Any] = []
+    if isinstance(raw_rows, list):
+        combined_raw_rows.extend(raw_rows)
+    if isinstance(raw_skipped_rows, list):
+        combined_raw_rows.extend(raw_skipped_rows)
+    rows = _enrich_rows_with_later_cycle_markouts(
+        [_paper_canary_row(row) for row in combined_raw_rows], markout_cycle_payload
+    )
     source_artifact_blockers = [
         str(item)
         for item in paper_canary_execution_artifact.get("blockers", [])
@@ -2728,6 +3676,16 @@ def _build_paper_canary_execution_evidence_package(
     ]
     source_live_submit_attempts = _as_int(paper_canary_execution_artifact, "live_submit_attempts")
     source_executions_submitted = _as_int(paper_canary_execution_artifact, "executions_submitted")
+    authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count")
+    if authorized_plan_ready_count <= 0:
+        authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    if authorized_plan_ready_count <= 0:
+        authorized_plan_ready_count = _as_int(paper_canary_execution_artifact, "source_positive_expectation_candidate_count")
+    caps = paper_only_canary_authorization_package.get("caps", {})
+    if isinstance(caps, Mapping):
+        cap_count = _as_int(caps, "max_candidate_count")
+        if cap_count > 0 and authorized_plan_ready_count > 0:
+            authorized_plan_ready_count = min(authorized_plan_ready_count, cap_count)
     blockers: list[str] = []
     blockers.extend(source_artifact_blockers)
     if source_live_submit_attempts > 0:
@@ -2740,11 +3698,14 @@ def _build_paper_canary_execution_evidence_package(
         blockers.append("paper_canary_authorization_package_not_ready")
     if not rows:
         blockers.append("paper_canary_execution_rows_missing")
+    if authorized_plan_ready_count > 0 and len(rows) < authorized_plan_ready_count:
+        blockers.append("paper_canary_execution_row_count_below_authorized_plan")
     if any(row.get("missing_order_fields") for row in rows):
         blockers.append("paper_order_payload_missing_or_incomplete")
     if any(row.get("stop_condition_triggered") is True for row in rows):
         blockers.append("paper_canary_rows_triggered_stop_conditions")
 
+    blockers = list(dict.fromkeys(blockers))
     submitted_order_count = sum(1 for row in rows if row.get("post_run_review_status") == "paper_fill_simulated")
     evidence_ready = bool(explicit_auth and canary_ready and rows and not blockers and submitted_order_count > 0)
     return {
@@ -2761,6 +3722,7 @@ def _build_paper_canary_execution_evidence_package(
         "paper_canary_execution_attempted": explicit_auth and bool(rows),
         "bounded_paper_canary_evidence_ready": evidence_ready,
         "row_count": len(rows),
+        "authorized_plan_ready_count": authorized_plan_ready_count,
         "submitted_order_count": submitted_order_count if evidence_ready else 0,
         "live_submit_attempts": 0,
         "executions_submitted": 0,
@@ -2776,9 +3738,397 @@ def _build_paper_canary_execution_evidence_package(
         else (
             "materialize_executable_paper_order_payloads_before_canary_rerun"
             if "paper_order_payload_missing_or_incomplete" in blockers
-            else "record_explicit_paper_authorization_before_canary_execution"
+            else (
+                "rerun_paper_canary_with_full_authorized_candidate_batch"
+                if "paper_canary_execution_row_count_below_authorized_plan" in blockers
+                else "record_explicit_paper_authorization_before_canary_execution"
+            )
         ),
         "rows": rows,
+    }
+
+
+def _paper_payload_identity(row: Mapping[str, Any]) -> str:
+    candidate_key = str(row.get("candidate_key") or "").strip()
+    if candidate_key:
+        return candidate_key
+    identity = "|".join(str(row.get(key) or "").strip() for key in ("market_id", "token_id", "side", "limit_price"))
+    return identity if identity.strip("|") else ""
+
+
+def _paper_artifact_payload_identities(payload: Mapping[str, Any]) -> set[str]:
+    identities: set[str] = set()
+    for collection_key in ("rows", "skipped_rows", "omitted_missing_payload_authorization_rows"):
+        rows = payload.get(collection_key, [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            identity = _paper_payload_identity(row)
+            if identity:
+                identities.add(identity)
+    return identities
+
+
+def _paper_pending_evidence_field_diagnostics(
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    rows = paper_canary_execution_evidence_package.get("rows", [])
+    if not isinstance(rows, list):
+        rows = []
+    missing_markout_count = 0
+    missing_capacity_count = 0
+    missing_capacity_fields: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        markout_window = _snapshot_finite_float(row.get("markout_window_seconds"))
+        if _snapshot_finite_float(row.get("markout_price")) is None or markout_window is None or markout_window <= 0.0:
+            missing_markout_count += 1
+        if _snapshot_finite_float(row.get("capacity_notional_p10")) is None:
+            missing_capacity_fields.add("capacity_notional_p10")
+        if _snapshot_finite_float(row.get("max_safe_order_size")) is None:
+            missing_capacity_fields.add("max_safe_order_size")
+        if missing_capacity_fields and (
+            _snapshot_finite_float(row.get("capacity_notional_p10")) is None
+            or _snapshot_finite_float(row.get("max_safe_order_size")) is None
+        ):
+            missing_capacity_count += 1
+    return {
+        "paper_rows_missing_markout_count": missing_markout_count,
+        "paper_rows_missing_capacity_count": missing_capacity_count,
+        "paper_rows_missing_capacity_fields": sorted(missing_capacity_fields),
+    }
+
+
+def _paper_history_identity_diagnostics(
+    *,
+    latest_artifact: Mapping[str, Any],
+    history: list[Mapping[str, Any]] | None,
+) -> dict[str, int]:
+    history_payloads = [payload for payload in (history or []) if isinstance(payload, Mapping)]
+    latest_identities = _paper_artifact_payload_identities(latest_artifact)
+    previous_payloads = history_payloads[:-1] if len(history_payloads) > 1 else []
+    previous_identities: set[str] = set()
+    for payload in previous_payloads:
+        previous_identities.update(_paper_artifact_payload_identities(payload))
+    reused = latest_identities & previous_identities
+    fresh = latest_identities - previous_identities
+    all_identities = set(previous_identities) | set(latest_identities)
+    return {
+        "historical_paper_sample_artifact_count": len(history_payloads),
+        "historical_unique_payload_identity_count": len(all_identities),
+        "latest_batch_payload_identity_count": len(latest_identities),
+        "latest_batch_reused_identity_count": len(reused),
+        "latest_batch_fresh_identity_count": len(fresh),
+    }
+
+
+def _read_paper_canary_execution_history(artifacts_dir: Path) -> list[Mapping[str, Any]]:
+    paths = sorted(
+        [path for path in artifacts_dir.glob("paper-only-canary-execution-*.json") if path.is_file()],
+        key=lambda path: (path.stat().st_mtime_ns, path.name),
+    )
+    payloads: list[Mapping[str, Any]] = []
+    for path in paths:
+        payload = dict(_read_json(path))
+        payload["_artifact_name"] = path.name
+        payloads.append(payload)
+    return payloads
+
+
+def _read_paper_markout_reprobe_history(artifacts_dir: Path) -> list[Mapping[str, Any]]:
+    paths = sorted(
+        [path for path in artifacts_dir.glob("paper-markout-reprobe-*.json") if path.is_file()],
+        key=lambda path: (path.stat().st_mtime_ns, path.name),
+    )
+    payloads: list[Mapping[str, Any]] = []
+    for path in paths:
+        payload = dict(_read_json(path))
+        payload["_artifact_name"] = path.name
+        payloads.append(payload)
+    return payloads
+
+
+def _build_fresh_paper_sample_expansion_diagnostics(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_artifact: Mapping[str, Any],
+    paper_canary_execution_evidence_package: Mapping[str, Any],
+    paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
+    paper_canary_execution_history: list[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    source_blockers = _string_list(paper_canary_execution_artifact.get("blockers", []))
+    evidence_blockers = _string_list(paper_canary_execution_evidence_package.get("blockers", []))
+    pnl_review = paper_pnl_lcb_review_package if isinstance(paper_pnl_lcb_review_package, Mapping) else {}
+    pnl_blockers = _string_list(pnl_review.get("blockers", []))
+    blockers = list(dict.fromkeys(source_blockers + evidence_blockers))
+    evidence_ready = paper_canary_execution_evidence_package.get("bounded_paper_canary_evidence_ready") is True
+    explicit_auth = paper_canary_execution_artifact.get("explicit_user_paper_authorization_recorded") is True
+    current_canary_ready = paper_only_canary_authorization_package.get("paper_canary_authorization_package_ready") is True
+    canary_ready = current_canary_ready or paper_canary_execution_artifact.get("canary_package_ready") is True
+    current_positive_count = _as_int(paper_only_canary_authorization_package, "positive_expectation_candidate_count")
+    minimum_positive_count = max(_as_int(paper_only_canary_authorization_package, "minimum_positive_expectation_candidate_count"), 5)
+    selected_count = _as_int(paper_canary_execution_artifact, "selected_candidate_count")
+    row_count = _as_int(paper_canary_execution_evidence_package, "row_count")
+    if selected_count <= 0:
+        selected_count = row_count
+    submitted_count = _as_int(paper_canary_execution_evidence_package, "submitted_order_count")
+    if submitted_count <= 0:
+        submitted_count = _as_int(paper_canary_execution_artifact, "submitted_order_count")
+    authorized_plan_ready_count = _as_int(paper_canary_execution_evidence_package, "authorized_plan_ready_count")
+    if authorized_plan_ready_count <= 0:
+        authorized_plan_ready_count = _as_int(paper_only_canary_authorization_package, "paper_canary_plan_ready_count")
+    max_candidate_count = _as_int(paper_canary_execution_artifact, "max_candidate_count")
+    if max_candidate_count <= 0:
+        caps = paper_only_canary_authorization_package.get("caps", {})
+        max_candidate_count = _as_int(caps, "max_candidate_count") if isinstance(caps, Mapping) else 0
+
+    pnl_review_ready = pnl_review.get("review_ready") is True
+    pnl_lcb_passed = pnl_review.get("pnl_lcb_passed") is True
+    pnl_review_failed = bool(evidence_ready and pnl_review_ready and not pnl_lcb_passed)
+    history_identity_diagnostics = _paper_history_identity_diagnostics(
+        latest_artifact=paper_canary_execution_artifact,
+        history=paper_canary_execution_history,
+    )
+    pending_field_diagnostics = _paper_pending_evidence_field_diagnostics(
+        paper_canary_execution_evidence_package
+    )
+    capacity_collection_missing = bool(
+        pending_field_diagnostics["paper_rows_missing_capacity_count"] > 0
+        and (
+            "capacity_p10_below_intended_size" in pnl_blockers
+            or "drawdown_capacity_divergence_review_missing" in pnl_blockers
+        )
+    )
+    reused_sample_history_exhausted = bool(
+        pnl_review_failed
+        and history_identity_diagnostics["historical_paper_sample_artifact_count"] >= 2
+        and history_identity_diagnostics["latest_batch_payload_identity_count"] >= minimum_positive_count
+        and history_identity_diagnostics["latest_batch_reused_identity_count"]
+        >= history_identity_diagnostics["latest_batch_payload_identity_count"]
+        and history_identity_diagnostics["latest_batch_fresh_identity_count"] == 0
+    )
+    current_candidate_pool_below_lcb_floor = bool(
+        pnl_review_failed and not current_canary_ready and current_positive_count < minimum_positive_count
+    )
+    markout_pending = bool(
+        evidence_ready
+        and not pnl_review_ready
+        and (
+            "paper_markout_window_missing" in pnl_blockers
+            or "paper_pnl_rows_missing" in pnl_blockers
+        )
+    )
+
+    if "paper_canary_fresh_payload_candidates_missing" in blockers:
+        status = "blocked_fresh_payload_candidates_missing"
+        next_action = "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+    elif not canary_ready or "paper_canary_authorization_package_not_ready" in blockers:
+        status = "blocked_authorization_package_not_ready"
+        next_action = "refresh_paper_canary_authorization_package_before_next_batch"
+    elif not explicit_auth or "explicit_user_paper_authorization_record_missing" in blockers:
+        status = "blocked_explicit_paper_authorization_missing"
+        next_action = "record_explicit_paper_authorization_before_canary_execution"
+    elif "paper_order_payload_missing_or_incomplete" in blockers:
+        status = "blocked_payload_missing_or_incomplete"
+        next_action = "materialize_executable_paper_order_payloads_before_canary_rerun"
+    elif "paper_canary_execution_row_count_below_authorized_plan" in blockers:
+        status = "blocked_incomplete_authorized_batch"
+        next_action = "rerun_paper_canary_with_full_authorized_candidate_batch"
+    elif markout_pending:
+        status = "blocked_pending_post_paper_markout"
+        next_action = (
+            "collect_later_observe_cycle_markouts_and_capacity_evidence_before_lcb_review"
+            if capacity_collection_missing
+            else "collect_later_observe_cycle_markouts_before_lcb_review"
+        )
+        blockers = list(dict.fromkeys(blockers + pnl_blockers))
+    elif "paper_pnl_lcb_persistent_negative_across_fresh_samples" in pnl_blockers:
+        status = "blocked_persistent_negative_paper_pnl_lcb_requires_candidate_quality_repair"
+        next_action = "repair_candidate_quality_before_more_paper_sampling"
+        blockers = list(dict.fromkeys(blockers + pnl_blockers))
+    elif current_candidate_pool_below_lcb_floor:
+        status = "blocked_current_paper_canary_pool_below_lcb_minimum"
+        next_action = "expand_positive_expectation_candidate_pool_offline_before_next_paper_batch"
+        blockers = list(
+            dict.fromkeys(blockers + pnl_blockers + ["current_paper_canary_candidate_pool_below_lcb_minimum"])
+        )
+    elif reused_sample_history_exhausted:
+        status = "blocked_reused_paper_sample_identities_need_candidate_expansion"
+        next_action = "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+        blockers = list(dict.fromkeys(blockers + pnl_blockers + ["reused_paper_sample_identities_exhausted"]))
+    elif pnl_review_failed:
+        status = "blocked_paper_pnl_lcb_requires_fresh_samples"
+        next_action = "collect_additional_fresh_paper_samples_until_lcb_passes"
+        blockers = list(dict.fromkeys(blockers + pnl_blockers))
+    elif evidence_ready:
+        status = "ready_for_paper_pnl_lcb_review"
+        next_action = "review_bounded_paper_canary_pnl_lcb_drawdown_capacity_divergence"
+    else:
+        status = "blocked_pending_paper_sample_execution"
+        next_action = "rerun_paper_canary_with_full_authorized_candidate_batch"
+
+    return {
+        "version": 1,
+        "schema_version": "fresh_paper_sample_expansion_diagnostics_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": next_action,
+        "canary_authorization_package_ready": canary_ready,
+        "current_authorization_package_ready": current_canary_ready,
+        "current_positive_expectation_candidate_count": current_positive_count,
+        "minimum_positive_expectation_candidate_count": minimum_positive_count,
+        "explicit_user_paper_authorization_recorded": explicit_auth,
+        "bounded_paper_canary_evidence_ready": evidence_ready,
+        "paper_pnl_lcb_review_ready": pnl_review_ready,
+        "paper_pnl_lcb_passed": pnl_lcb_passed,
+        "paper_pnl_lcb_blockers": pnl_blockers,
+        "paper_pnl_sample_count": _as_int(pnl_review, "paper_pnl_sample_count"),
+        "markout_ready_count": _as_int(pnl_review, "markout_ready_count"),
+        "capacity_ready_count": _as_int(pnl_review, "capacity_ready_count"),
+        "mean_paper_pnl": _snapshot_finite_float(pnl_review.get("mean_paper_pnl")),
+        "median_paper_pnl": _snapshot_finite_float(pnl_review.get("median_paper_pnl")),
+        "lower_confidence_bound": _snapshot_finite_float(pnl_review.get("lower_confidence_bound")),
+        **pending_field_diagnostics,
+        "fresh_payload_candidate_reuse_guard_enabled": paper_canary_execution_artifact.get(
+            "fresh_payload_candidate_reuse_guard_enabled"
+        )
+        is True,
+        **history_identity_diagnostics,
+        "excluded_reused_candidate_count": _as_int(paper_canary_execution_artifact, "excluded_reused_candidate_count"),
+        "selected_candidate_count": selected_count,
+        "skipped_candidate_count": _as_int(paper_canary_execution_artifact, "skipped_candidate_count"),
+        "omitted_missing_payload_authorization_count": _as_int(
+            paper_canary_execution_artifact,
+            "omitted_missing_payload_authorization_count",
+        ),
+        "skipped_missing_payload_fields": sorted(set(_string_list(paper_canary_execution_artifact.get("skipped_missing_payload_fields", [])))),
+        "max_candidate_count": max_candidate_count,
+        "authorized_plan_ready_count": authorized_plan_ready_count,
+        "row_count": row_count,
+        "submitted_order_count": submitted_count if evidence_ready else 0,
+        "blockers": blockers,
+    }
+
+
+def _family_counts(rows: Any) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not isinstance(rows, list):
+        return counts
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        family = _strict_text(row.get("family"))
+        if not family:
+            continue
+        counts[family] = counts.get(family, 0) + 1
+    return counts
+
+
+def _build_fresh_payload_candidate_expansion_plan(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_artifact: Mapping[str, Any],
+    fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    diagnostics = (
+        fresh_paper_sample_expansion_diagnostics
+        if isinstance(fresh_paper_sample_expansion_diagnostics, Mapping)
+        else {}
+    )
+    authorized_counts = _family_counts(paper_only_canary_authorization_package.get("rows", []))
+    materialized_counts = _family_counts(paper_canary_execution_artifact.get("rows", []))
+    omitted_rows = paper_canary_execution_artifact.get("omitted_missing_payload_authorization_rows", [])
+    omitted_counts = _family_counts(omitted_rows)
+    missing_fields_by_family: dict[str, set[str]] = {}
+    if isinstance(omitted_rows, list):
+        for row in omitted_rows:
+            if not isinstance(row, Mapping):
+                continue
+            family = _strict_text(row.get("family"))
+            if not family:
+                continue
+            missing_fields_by_family.setdefault(family, set()).update(_string_list(row.get("missing_order_fields", [])))
+
+    families = sorted(set(authorized_counts) | set(materialized_counts) | set(omitted_counts))
+    family_rows = []
+    for family in families:
+        missing_count = omitted_counts.get(family, 0)
+        family_rows.append(
+            {
+                "family": family,
+                "authorized_count": authorized_counts.get(family, 0),
+                "latest_materialized_count": materialized_counts.get(family, 0),
+                "missing_executable_payload_count": missing_count,
+                "missing_order_fields": sorted(missing_fields_by_family.get(family, set())),
+                "required_repair": "materialize_executable_payload_fields_offline" if missing_count > 0 else "none",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+
+    missing_executable_payload_count = sum(omitted_counts.values())
+    missing_payload_family_count = sum(1 for count in omitted_counts.values() if count > 0)
+    reused_all_latest = bool(
+        _as_int(diagnostics, "latest_batch_reused_identity_count") > 0
+        and _as_int(diagnostics, "latest_batch_fresh_identity_count") == 0
+    )
+    blockers: list[str] = []
+    if missing_executable_payload_count > 0:
+        blockers.append("authorized_family_executable_payloads_missing")
+    if reused_all_latest:
+        blockers.append("latest_paper_batch_reused_all_payload_identities")
+    status = (
+        "blocked_authorized_family_payload_materialization_missing"
+        if missing_executable_payload_count > 0
+        else (
+            "blocked_fresh_payload_identity_pool_exhausted" if reused_all_latest else "ready_for_fresh_payload_candidate_review"
+        )
+    )
+    next_action = (
+        "materialize_executable_payloads_for_authorized_families_before_next_paper_batch"
+        if missing_executable_payload_count > 0
+        else (
+            "expand_fresh_payload_candidate_pool_before_next_paper_batch"
+            if reused_all_latest
+            else "review_fresh_payload_candidate_pool_before_next_paper_batch"
+        )
+    )
+    return {
+        "version": 1,
+        "schema_version": "fresh_payload_candidate_expansion_plan_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": next_action,
+        "authorized_family_count": len(authorized_counts),
+        "materialized_family_count": len(materialized_counts),
+        "missing_payload_family_count": missing_payload_family_count,
+        "missing_executable_payload_count": missing_executable_payload_count,
+        "latest_batch_reused_identity_count": _as_int(diagnostics, "latest_batch_reused_identity_count"),
+        "latest_batch_fresh_identity_count": _as_int(diagnostics, "latest_batch_fresh_identity_count"),
+        "blockers": blockers,
+        "family_rows": family_rows,
     }
 
 
@@ -2831,12 +4181,54 @@ def _paper_capacity_review(row: Mapping[str, Any]) -> bool:
     notional = _snapshot_finite_float(row.get("notional_usd"))
     if notional is None or notional <= 0.0:
         return False
+    if "capacity_notional_p10" in row and row.get("capacity_notional_p10") is not None:
+        capacity = _snapshot_finite_float(row.get("capacity_notional_p10"))
+    else:
+        capacity = _snapshot_finite_float(row.get("max_safe_order_size"))
+    capacity_supports_notional = capacity is not None and capacity > 0.0 and notional <= capacity
     explicit_divergence = _snapshot_finite_float(row.get("capacity_divergence_bps"))
-    if explicit_divergence is not None:
-        return 0.0 <= explicit_divergence <= 1_000.0
-    capacity = _snapshot_finite_float(row.get("capacity_notional_p10")) or _snapshot_finite_float(row.get("max_safe_order_size"))
-    return capacity is not None and capacity > 0.0 and notional <= capacity
+    divergence_ok = explicit_divergence is None or 0.0 <= explicit_divergence <= 1_000.0
+    return bool(capacity_supports_notional and divergence_ok)
 
+
+def _paper_identity_key(row: Mapping[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = row.get(key)
+        if value not in (None, ""):
+            return str(value)
+    fallback = "|".join(str(row.get(key) or "") for key in ("segment", "token_id", "side", "limit_price"))
+    return fallback.strip("|")
+
+
+def _paper_pnl_stats(pnls: list[float]) -> dict[str, float | None]:
+    mean_pnl = sum(pnls) / len(pnls) if pnls else None
+    median_pnl = _median(pnls)
+    stddev = _sample_stddev(pnls, mean_pnl) if mean_pnl is not None else None
+    lower_confidence_bound = (
+        mean_pnl - 1.96 * (stddev / math.sqrt(len(pnls)))
+        if mean_pnl is not None and stddev is not None and pnls
+        else None
+    )
+    return {
+        "mean_pnl": mean_pnl,
+        "median_pnl": median_pnl,
+        "stddev": stddev,
+        "lower_confidence_bound": lower_confidence_bound,
+    }
+
+
+
+def _top_identity_share(rows: list[tuple[Mapping[str, Any], float]], *fields: str) -> float | None:
+    if not rows:
+        return None
+    counts: dict[str, int] = {}
+    for row, _pnl in rows:
+        key = _paper_identity_key(row, *fields)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return None
+    return max(counts.values()) / len(rows)
 
 def _paper_markout_ready(row: Mapping[str, Any]) -> bool:
     markout_window_seconds = _snapshot_finite_float(row.get("markout_window_seconds"))
@@ -2851,27 +4243,86 @@ def _build_paper_pnl_lcb_review_package(
     raw_rows = paper_canary_execution_evidence_package.get("rows", [])
     rows = [row for row in raw_rows if isinstance(raw_rows, list) and isinstance(row, Mapping)]
     pnl_rows = [(row, _paper_row_pnl(row)) for row in rows]
-    pnls = [pnl for _row, pnl in pnl_rows if pnl is not None]
-    mean_pnl = sum(pnls) / len(pnls) if pnls else None
-    median_pnl = _median(pnls)
-    stddev = _sample_stddev(pnls, mean_pnl) if mean_pnl is not None else None
-    lower_confidence_bound = (
-        mean_pnl - 1.96 * (stddev / math.sqrt(len(pnls)))
-        if mean_pnl is not None and stddev is not None and pnls
-        else None
-    )
+    valid_pnl_rows = [(row, pnl) for row, pnl in pnl_rows if pnl is not None]
+    pnls = [pnl for _row, pnl in valid_pnl_rows]
+    stats = _paper_pnl_stats(pnls)
+    mean_pnl = stats["mean_pnl"]
+    median_pnl = stats["median_pnl"]
+    stddev = stats["stddev"]
+    lower_confidence_bound = stats["lower_confidence_bound"]
     max_drawdown = _max_drawdown(pnls)
     min_sample_count = 5
     max_drawdown_allowed_usd = 0.25
     markout_ready_count = sum(1 for row in rows if _paper_markout_ready(row))
     capacity_ready_count = sum(1 for row in rows if _paper_capacity_review(row))
     capacity_review_passed = bool(rows and capacity_ready_count == len(rows))
+    capacity_p10_supports_intended_size = capacity_review_passed
+    candidate_keys = {
+        _paper_identity_key(row, "candidate_key", "token_id") for row, _pnl in valid_pnl_rows
+    }
+    market_keys = {
+        _paper_identity_key(row, "market_id", "condition_id", "token_id") for row, _pnl in valid_pnl_rows
+    }
+    unique_candidate_count = len({key for key in candidate_keys if key})
+    unique_market_count = len({key for key in market_keys if key})
+    max_allowed_sample_concentration_share = 0.60
+    top_candidate_sample_share = _top_identity_share(valid_pnl_rows, "candidate_key", "token_id")
+    top_market_sample_share = _top_identity_share(valid_pnl_rows, "market_id", "condition_id", "token_id")
+    candidate_domination_detected = bool(len(pnls) >= min_sample_count and unique_candidate_count < 2)
+    market_domination_detected = bool(len(pnls) >= min_sample_count and unique_market_count < 2)
+    candidate_concentration_detected = bool(
+        len(pnls) >= min_sample_count
+        and top_candidate_sample_share is not None
+        and top_candidate_sample_share > max_allowed_sample_concentration_share
+    )
+    market_concentration_detected = bool(
+        len(pnls) >= min_sample_count
+        and top_market_sample_share is not None
+        and top_market_sample_share > max_allowed_sample_concentration_share
+    )
     outlier_dependency_detected = bool(
         len(pnls) >= 3
         and mean_pnl is not None
         and mean_pnl > 0.0
         and (median_pnl is None or median_pnl < 0.0 or lower_confidence_bound is None or lower_confidence_bound < 0.0)
     )
+    segment_reviews: list[dict[str, Any]] = []
+    by_segment: dict[str, list[tuple[Mapping[str, Any], float]]] = {}
+    for row, pnl in valid_pnl_rows:
+        segment = str(row.get("segment") or row.get("family") or "unknown")
+        by_segment.setdefault(segment, []).append((row, pnl))
+    for segment, segment_rows in sorted(by_segment.items()):
+        segment_pnls = [pnl for _row, pnl in segment_rows]
+        segment_stats = _paper_pnl_stats(segment_pnls)
+        segment_candidate_count = len({
+            _paper_identity_key(row, "candidate_key", "token_id") for row, _pnl in segment_rows
+        })
+        segment_market_count = len({
+            _paper_identity_key(row, "market_id", "condition_id", "token_id") for row, _pnl in segment_rows
+        })
+        segment_lcb = segment_stats["lower_confidence_bound"]
+        segment_reviews.append(
+            {
+                "segment": segment,
+                "row_count": len(segment_pnls),
+                "unique_candidate_count": segment_candidate_count,
+                "unique_market_count": segment_market_count,
+                "mean_paper_pnl": round(segment_stats["mean_pnl"], 8) if segment_stats["mean_pnl"] is not None else None,
+                "median_paper_pnl": round(segment_stats["median_pnl"], 8) if segment_stats["median_pnl"] is not None else None,
+                "lower_confidence_bound": round(segment_lcb, 8) if segment_lcb is not None else None,
+                "pnl_lcb_passed": bool(
+                    len(segment_pnls) >= min_sample_count
+                    and segment_stats["mean_pnl"] is not None
+                    and segment_stats["mean_pnl"] > 0.0
+                    and segment_stats["median_pnl"] is not None
+                    and segment_stats["median_pnl"] >= 0.0
+                    and segment_lcb is not None
+                    and segment_lcb >= 0.0
+                    and segment_candidate_count >= 2
+                    and segment_market_count >= 2
+                ),
+            }
+        )
 
     blockers: list[str] = []
     if not evidence_ready:
@@ -2890,11 +4341,38 @@ def _build_paper_pnl_lcb_review_package(
         blockers.append("paper_pnl_lcb_negative")
     if max_drawdown is None or max_drawdown > max_drawdown_allowed_usd:
         blockers.append("paper_drawdown_proxy_exceeds_cap")
+    if not capacity_p10_supports_intended_size:
+        blockers.append("capacity_p10_below_intended_size")
     if not capacity_review_passed:
         blockers.append("drawdown_capacity_divergence_review_missing")
+    if candidate_domination_detected:
+        blockers.append("paper_pnl_one_candidate_domination")
+    elif candidate_concentration_detected:
+        blockers.append("paper_pnl_candidate_concentration_too_high")
+    if market_domination_detected:
+        blockers.append("paper_pnl_one_market_domination")
+    elif market_concentration_detected:
+        blockers.append("paper_pnl_market_concentration_too_high")
     if outlier_dependency_detected:
         blockers.append("paper_pnl_outlier_dependency_detected")
     pnl_lcb_passed = bool(evidence_ready and pnls and not blockers)
+    review_ready = bool(evidence_ready and pnls)
+    markout_and_capacity_review_ready = bool(
+        review_ready
+        and len(pnls) >= min_sample_count
+        and rows
+        and markout_ready_count == len(rows)
+        and capacity_review_passed
+    )
+    required_next_action = (
+        "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
+        if pnl_lcb_passed
+        else (
+            "collect_additional_fresh_paper_samples_until_lcb_passes"
+            if markout_and_capacity_review_ready
+            else "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass"
+        )
+    )
     return {
         "version": 1,
         "schema_version": "paper_pnl_lcb_review_v1",
@@ -2906,12 +4384,21 @@ def _build_paper_pnl_lcb_review_package(
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
         "trading_ready": False,
-        "review_ready": evidence_ready and bool(pnls),
+        "review_ready": review_ready,
         "pnl_lcb_passed": pnl_lcb_passed,
         "minimum_sample_count": min_sample_count,
         "row_count": len(pnls),
+        "paper_pnl_sample_count": len(pnls),
         "markout_ready_count": markout_ready_count,
         "capacity_ready_count": capacity_ready_count,
+        "capacity_p10_supports_intended_size": capacity_p10_supports_intended_size,
+        "unique_candidate_count": unique_candidate_count,
+        "unique_market_count": unique_market_count,
+        "max_allowed_sample_concentration_share": max_allowed_sample_concentration_share,
+        "top_candidate_sample_share": round(top_candidate_sample_share, 8) if top_candidate_sample_share is not None else None,
+        "top_market_sample_share": round(top_market_sample_share, 8) if top_market_sample_share is not None else None,
+        "candidate_concentration_detected": candidate_concentration_detected,
+        "market_concentration_detected": market_concentration_detected,
         "mean_paper_pnl": round(mean_pnl, 8) if mean_pnl is not None else None,
         "median_paper_pnl": round(median_pnl, 8) if median_pnl is not None else None,
         "paper_pnl_stddev": round(stddev, 8) if stddev is not None else None,
@@ -2920,13 +4407,250 @@ def _build_paper_pnl_lcb_review_package(
         "max_drawdown_allowed_usd": max_drawdown_allowed_usd,
         "capacity_divergence_review_passed": capacity_review_passed,
         "outlier_dependency_detected": outlier_dependency_detected,
+        "candidate_domination_detected": candidate_domination_detected,
+        "market_domination_detected": market_domination_detected,
+        "segment_reviews": segment_reviews,
         "blockers": blockers,
-        "required_next_action": "prepare_tiny_live_manifest_and_separate_funding_approval_without_runtime_authorization"
-        if pnl_lcb_passed
-        else "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass",
+        "required_next_action": required_next_action,
     }
 
 
+def _build_paper_pnl_lcb_history_review_package(
+    *,
+    paper_only_canary_authorization_package: Mapping[str, Any],
+    paper_canary_execution_history: list[Mapping[str, Any]],
+    paper_markout_reprobe_history: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    reprobes_by_source = {
+        str(payload.get("source_artifact") or ""): payload
+        for payload in paper_markout_reprobe_history
+        if isinstance(payload, Mapping) and payload.get("schema_version") == "paper_markout_reprobe_v1"
+    }
+    combined_rows: list[Mapping[str, Any]] = []
+    seen_identities: set[str] = set()
+    duplicate_identity_count = 0
+    eligible_artifact_count = 0
+    missing_reprobe_count = 0
+    source_artifact_names: list[str] = []
+    for paper_artifact in paper_canary_execution_history:
+        if not isinstance(paper_artifact, Mapping):
+            continue
+        artifact_name = str(paper_artifact.get("_artifact_name") or "")
+        if not artifact_name:
+            continue
+        reprobe_payload = reprobes_by_source.get(artifact_name)
+        if reprobe_payload is None:
+            missing_reprobe_count += 1
+            continue
+        evidence = _build_paper_canary_execution_evidence_package(
+            paper_only_canary_authorization_package=paper_only_canary_authorization_package,
+            paper_canary_execution_artifact=paper_artifact,
+            markout_cycle_payload=reprobe_payload,
+        )
+        if evidence.get("bounded_paper_canary_evidence_ready") is not True:
+            continue
+        eligible_artifact_count += 1
+        source_artifact_names.append(artifact_name)
+        rows = evidence.get("rows", [])
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            identity = _paper_payload_identity(row)
+            if identity and identity in seen_identities:
+                duplicate_identity_count += 1
+                continue
+            if identity:
+                seen_identities.add(identity)
+            combined_rows.append(row)
+
+    review = dict(
+        _build_paper_pnl_lcb_review_package(
+            paper_canary_execution_evidence_package={
+                "bounded_paper_canary_evidence_ready": bool(combined_rows),
+                "rows": combined_rows,
+            }
+        )
+    )
+    blockers = _string_list(review.get("blockers", []))
+    mean_paper_pnl = _snapshot_finite_float(review.get("mean_paper_pnl"))
+    persistent_negative = bool(
+        _as_int(review, "paper_pnl_sample_count") >= 10
+        and review.get("pnl_lcb_passed") is not True
+        and mean_paper_pnl is not None
+        and mean_paper_pnl <= 0.0
+        and "paper_pnl_lcb_negative" in blockers
+    )
+    if persistent_negative:
+        blockers = list(dict.fromkeys(blockers + ["paper_pnl_lcb_persistent_negative_across_fresh_samples"]))
+        review["required_next_action"] = "repair_candidate_quality_before_more_paper_sampling"
+    review.update(
+        {
+            "schema_version": "paper_pnl_lcb_history_review_v1",
+            "source_paper_artifact_count": len(paper_canary_execution_history),
+            "source_markout_reprobe_artifact_count": len(paper_markout_reprobe_history),
+            "eligible_paper_artifact_count": eligible_artifact_count,
+            "paper_artifacts_missing_reprobe_count": missing_reprobe_count,
+            "deduped_duplicate_payload_identity_count": duplicate_identity_count,
+            "source_artifacts": source_artifact_names,
+            "persistent_negative_fresh_sample_evidence": persistent_negative,
+            "blockers": blockers,
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+            "runtime_policy_changed": False,
+            "ready_to_load_funds": False,
+            "ready_for_live_submit": False,
+            "trading_ready": False,
+        }
+    )
+    return review
+
+
+def _build_paper_candidate_quality_repair_plan(
+    paper_pnl_lcb_review_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    blockers = _string_list(paper_pnl_lcb_review_package.get("blockers", []))
+    persistent_negative = "paper_pnl_lcb_persistent_negative_across_fresh_samples" in blockers
+    segment_reviews = paper_pnl_lcb_review_package.get("segment_reviews", [])
+    if not isinstance(segment_reviews, list):
+        segment_reviews = []
+
+    segment_repair_rows: list[dict[str, Any]] = []
+    negative_segment_quarantine_keys: set[str] = set()
+    family_pnl_buckets: dict[str, set[str]] = {}
+    negative_segment_count = 0
+    non_positive_segment_count = 0
+    positive_segment_count = 0
+    for segment in segment_reviews:
+        if not isinstance(segment, Mapping):
+            continue
+        mean_pnl = _snapshot_finite_float(segment.get("mean_paper_pnl"))
+        family = _repair_family_from_segment(segment)
+        if mean_pnl is None:
+            repair_bucket = "segment_pnl_unavailable"
+        elif mean_pnl < 0.0:
+            negative_segment_count += 1
+            non_positive_segment_count += 1
+            repair_bucket = "negative_paper_pnl_segment"
+            negative_segment_quarantine_keys.add(str(segment.get("segment") or "unknown"))
+            if family:
+                family_pnl_buckets.setdefault(family, set()).add("negative")
+        elif mean_pnl == 0.0:
+            non_positive_segment_count += 1
+            repair_bucket = "flat_paper_pnl_segment"
+            if family:
+                family_pnl_buckets.setdefault(family, set()).add("flat")
+        else:
+            positive_segment_count += 1
+            repair_bucket = "positive_paper_pnl_segment"
+            if family:
+                family_pnl_buckets.setdefault(family, set()).add("positive")
+        required_repair = (
+            "disable_or_recalibrate_segment_before_more_paper"
+            if repair_bucket in {"negative_paper_pnl_segment", "flat_paper_pnl_segment"}
+            else (
+                "collect_segment_pnl_evidence_before_more_paper"
+                if repair_bucket == "segment_pnl_unavailable"
+                else "none"
+            )
+        )
+        segment_repair_rows.append(
+            {
+                "segment": str(segment.get("segment") or "unknown"),
+                "row_count": _as_int(segment, "row_count"),
+                "unique_candidate_count": _as_int(segment, "unique_candidate_count"),
+                "unique_market_count": _as_int(segment, "unique_market_count"),
+                "mean_paper_pnl": mean_pnl,
+                "median_paper_pnl": _snapshot_finite_float(segment.get("median_paper_pnl")),
+                "lower_confidence_bound": _snapshot_finite_float(segment.get("lower_confidence_bound")),
+                "pnl_lcb_passed": segment.get("pnl_lcb_passed") is True,
+                "repair_bucket": repair_bucket,
+                "required_repair": required_repair,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+    segment_repair_rows.sort(
+        key=lambda row: (
+            row["mean_paper_pnl"] is None,
+            row["mean_paper_pnl"] if row["mean_paper_pnl"] is not None else 0.0,
+            row["segment"],
+        )
+    )
+    worst_segment_row = segment_repair_rows[0] if segment_repair_rows else {}
+    negative_family_quarantine_keys = sorted(
+        family
+        for family, buckets in family_pnl_buckets.items()
+        if "negative" in buckets and "positive" not in buckets
+    )
+    repair_required = bool(persistent_negative and non_positive_segment_count > 0)
+    plan_blockers = list(blockers)
+    if persistent_negative and negative_segment_count > 0:
+        plan_blockers.append("negative_candidate_segments_detected")
+    if persistent_negative and segment_repair_rows and positive_segment_count == 0:
+        plan_blockers.append("all_paper_segments_non_positive")
+    plan_blockers = list(dict.fromkeys(plan_blockers))
+    status = (
+        "blocked_persistent_negative_paper_pnl_requires_candidate_quality_repair"
+        if repair_required
+        else (
+            "ready_for_next_paper_sampling"
+            if paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+            else "blocked_paper_pnl_without_segment_repair_plan"
+        )
+    )
+    required_next_action = (
+        "repair_or_disable_negative_candidate_segments_before_more_paper_sampling"
+        if repair_required
+        else (
+            "continue_to_tiny_live_prep_without_runtime_authorization"
+            if paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+            else "collect_segment_level_paper_pnl_before_candidate_quality_repair"
+        )
+    )
+    return {
+        "version": 1,
+        "schema_version": "paper_candidate_quality_repair_plan_v1",
+        "advisory_only": True,
+        "paper_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "candidate_quality_repair_required": repair_required,
+        "status": status,
+        "required_next_action": required_next_action,
+        "paper_pnl_sample_count": _as_int(paper_pnl_lcb_review_package, "paper_pnl_sample_count"),
+        "mean_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("mean_paper_pnl")),
+        "median_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("median_paper_pnl")),
+        "lower_confidence_bound": _snapshot_finite_float(
+            paper_pnl_lcb_review_package.get("lower_confidence_bound")
+        ),
+        "negative_segment_count": negative_segment_count,
+        "negative_family_count": len(negative_family_quarantine_keys),
+        "non_positive_segment_count": non_positive_segment_count,
+        "positive_segment_count": positive_segment_count,
+        "worst_segment": worst_segment_row.get("segment"),
+        "worst_segment_mean_paper_pnl": worst_segment_row.get("mean_paper_pnl"),
+        "repair_actions": [
+            "disable_or_penalize_negative_segments_in_offline_candidate_selection",
+            "raise_or_recalibrate_candidate_quality_thresholds_before_next_paper_batch",
+            "require_revalidated_strict_fv_and_positive_after_cost_evidence_before_resampling",
+        ]
+        if repair_required
+        else [],
+        "blockers": plan_blockers,
+        "negative_segment_quarantine_keys": sorted(negative_segment_quarantine_keys),
+        "negative_family_quarantine_keys": negative_family_quarantine_keys,
+        "segment_repair_rows": segment_repair_rows[:20],
+    }
 
 
 def _valid_intended_order_size_usd(value: Any) -> float | None:
@@ -2934,7 +4658,57 @@ def _valid_intended_order_size_usd(value: Any) -> float | None:
     return size if size is not None and size > 0.0 else None
 
 
+
+def _live_vs_shadow_divergence_telemetry(row: Mapping[str, Any]) -> dict[str, Any]:
+    finite_fields = [
+        "expected_limit_price",
+        "shadow_expected_fill_price",
+        "paper_simulated_fill_price",
+        "spread_at_decision_bps",
+        "spread_at_submit_bps",
+        "quote_age_seconds",
+        "slippage_delta_bps",
+        "adverse_selection_delta_bps",
+        "post_trade_markout_price",
+    ]
+    max_quote_age_seconds = 300.0
+    missing: list[str] = []
+    stale: list[str] = []
+    finite_values: dict[str, float | None] = {}
+    for field in finite_fields:
+        value = _snapshot_finite_float(row.get(field))
+        finite_values[field] = value
+        if value is None:
+            missing.append(field)
+    quote_age_seconds = finite_values.get("quote_age_seconds")
+    if quote_age_seconds is not None and (quote_age_seconds < 0.0 or quote_age_seconds > max_quote_age_seconds):
+        stale.append("quote_age_seconds")
+    if "live_observed_fill_price" not in row:
+        missing.append("live_observed_fill_price")
+    elif row.get("live_observed_fill_price") is not None and _snapshot_finite_float(row.get("live_observed_fill_price")) is None:
+        missing.append("live_observed_fill_price")
+    rejection_reason = row.get("rejection_reason")
+    if rejection_reason is not None and not isinstance(rejection_reason, str):
+        missing.append("rejection_reason")
+    cancel_replace_status = row.get("cancel_replace_status")
+    if not isinstance(cancel_replace_status, str) or not cancel_replace_status.strip():
+        missing.append("cancel_replace_status")
+    mode = row.get("live_vs_shadow_mode")
+    if not isinstance(mode, str) or not mode.strip():
+        missing.append("live_vs_shadow_mode")
+    capacity_divergence_bps = _snapshot_finite_float(row.get("capacity_divergence_bps"))
+    if capacity_divergence_bps is None or not (0.0 <= capacity_divergence_bps <= 1_000.0):
+        missing.append("capacity_divergence_bps")
+    return {
+        "ready": not missing and not stale,
+        "missing_fields": sorted(set(missing)),
+        "stale_fields": sorted(set(stale)),
+        "max_quote_age_seconds": max_quote_age_seconds,
+        "mode": mode if isinstance(mode, str) and mode.strip() else None,
+    }
+
 def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_order_size_usd: float | None) -> dict[str, Any]:
+    telemetry = _live_vs_shadow_divergence_telemetry(row)
     candidate = {
         "candidate_key": str(row.get("candidate_key", "")),
         "segment": str(row.get("segment", "")),
@@ -2945,9 +4719,24 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         "markout_price": _snapshot_finite_float(row.get("markout_price")),
         "markout_window_seconds": _snapshot_finite_float(row.get("markout_window_seconds")),
         "notional_usd": _snapshot_finite_float(row.get("notional_usd")),
-        "capacity_notional_p10": _snapshot_finite_float(row.get("capacity_notional_p10"))
-        or _snapshot_finite_float(row.get("max_safe_order_size")),
+        "capacity_notional_p10": _reprobe_first_finite(row, "capacity_notional_p10", "max_safe_order_size"),
         "capacity_divergence_bps": _snapshot_finite_float(row.get("capacity_divergence_bps")),
+        "expected_limit_price": _snapshot_finite_float(row.get("expected_limit_price")),
+        "shadow_expected_fill_price": _snapshot_finite_float(row.get("shadow_expected_fill_price")),
+        "paper_simulated_fill_price": _snapshot_finite_float(row.get("paper_simulated_fill_price")),
+        "live_observed_fill_price": _snapshot_finite_float(row.get("live_observed_fill_price")),
+        "spread_at_decision_bps": _snapshot_finite_float(row.get("spread_at_decision_bps")),
+        "spread_at_submit_bps": _snapshot_finite_float(row.get("spread_at_submit_bps")),
+        "quote_age_seconds": _snapshot_finite_float(row.get("quote_age_seconds")),
+        "max_quote_age_seconds": telemetry["max_quote_age_seconds"],
+        "slippage_delta_bps": _snapshot_finite_float(row.get("slippage_delta_bps")),
+        "adverse_selection_delta_bps": _snapshot_finite_float(row.get("adverse_selection_delta_bps")),
+        "rejection_reason": row.get("rejection_reason") if isinstance(row.get("rejection_reason"), str) else None,
+        "cancel_replace_status": row.get("cancel_replace_status") if isinstance(row.get("cancel_replace_status"), str) else None,
+        "post_trade_markout_price": _snapshot_finite_float(row.get("post_trade_markout_price")),
+        "live_vs_shadow_mode": telemetry["mode"],
+        "missing_live_vs_shadow_fields": telemetry["missing_fields"],
+        "stale_live_vs_shadow_fields": telemetry["stale_fields"],
         "intended_order_size_usd": intended_order_size_usd,
         "advisory_only": True,
         "operator_review_only": True,
@@ -2963,9 +4752,7 @@ def _tiny_live_candidate_from_paper_row(row: Mapping[str, Any], *, intended_orde
         and candidate["capacity_notional_p10"] is not None
         and candidate["capacity_notional_p10"] >= intended_order_size_usd
     )
-    candidate["live_vs_shadow_divergence_ready"] = bool(
-        candidate["capacity_divergence_bps"] is not None and 0.0 <= candidate["capacity_divergence_bps"] <= 1_000.0
-    )
+    candidate["live_vs_shadow_divergence_ready"] = telemetry["ready"]
     candidate["markout_ready"] = _paper_markout_ready(row)
     return candidate
 
@@ -3004,9 +4791,32 @@ def _build_tiny_live_prep_manifest_package(
         _tiny_live_candidate_from_paper_row(row, intended_order_size_usd=size)
         for row in selected_rows
     ]
+    live_vs_shadow_divergence_ready_count = sum(1 for candidate in candidates if candidate.get("live_vs_shadow_divergence_ready") is True)
+    stale_live_vs_shadow_count = sum(1 for candidate in candidates if candidate.get("stale_live_vs_shadow_fields"))
+    live_vs_shadow_missing_field_counts: dict[str, int] = {}
+    live_vs_shadow_stale_field_counts: dict[str, int] = {}
+    live_vs_shadow_ready_candidate_keys: list[str] = []
+    for candidate in candidates:
+        if candidate.get("live_vs_shadow_divergence_ready") is True:
+            live_vs_shadow_ready_candidate_keys.append(str(candidate.get("candidate_key") or ""))
+        for field in _string_list(candidate.get("missing_live_vs_shadow_fields", [])):
+            live_vs_shadow_missing_field_counts[field] = live_vs_shadow_missing_field_counts.get(field, 0) + 1
+        for field in _string_list(candidate.get("stale_live_vs_shadow_fields", [])):
+            live_vs_shadow_stale_field_counts[field] = live_vs_shadow_stale_field_counts.get(field, 0) + 1
+    if live_vs_shadow_missing_field_counts:
+        telemetry_required_next_action = "repair_missing_live_vs_shadow_telemetry_fields_before_operator_review"
+    elif live_vs_shadow_stale_field_counts:
+        telemetry_required_next_action = "refresh_stale_live_vs_shadow_quote_or_book_evidence_before_operator_review"
+    elif candidates and live_vs_shadow_divergence_ready_count == len(candidates):
+        telemetry_required_next_action = "live_vs_shadow_telemetry_complete_continue_manifest_review"
+    else:
+        telemetry_required_next_action = "collect_live_vs_shadow_telemetry_before_operator_review"
+    max_quote_age_seconds = 300.0
     if size is not None and candidates:
         if not candidates[0].get("capacity_p10_supports_intended_size"):
             blockers.append("capacity_p10_below_intended_size")
+        if candidates[0].get("stale_live_vs_shadow_fields"):
+            blockers.append("quote_or_book_evidence_stale")
         if not candidates[0].get("live_vs_shadow_divergence_ready"):
             blockers.append("live_vs_shadow_divergence_telemetry_missing")
         if not candidates[0].get("markout_ready"):
@@ -3030,6 +4840,13 @@ def _build_tiny_live_prep_manifest_package(
         "intended_order_size_usd": size,
         "candidate_count": len(candidates),
         "max_candidate_count": 1,
+        "live_vs_shadow_divergence_ready_count": live_vs_shadow_divergence_ready_count,
+        "live_vs_shadow_missing_field_counts": dict(sorted(live_vs_shadow_missing_field_counts.items())),
+        "live_vs_shadow_stale_field_counts": dict(sorted(live_vs_shadow_stale_field_counts.items())),
+        "live_vs_shadow_ready_candidate_keys": live_vs_shadow_ready_candidate_keys,
+        "telemetry_required_next_action": telemetry_required_next_action,
+        "stale_live_vs_shadow_count": stale_live_vs_shadow_count,
+        "max_quote_age_seconds": max_quote_age_seconds,
         "rejected_candidate_count": rejected_candidate_count,
         "source_evidence": {
             "paper_canary_authorization_package_ready": canary_ready,
@@ -3434,7 +5251,7 @@ def _build_capital_prefunding_readiness_package(
             "AI_SCREENER_EXECUTOR_DRY_RUN": "true",
         },
         "pre_funding_checklist": [
-            "paper_canary_authorization_package_ready_with_2_plus_candidates",
+            "paper_canary_authorization_package_ready_with_5_plus_candidates",
             "bounded_paper_canary_completed_and_reviewed",
             "paper_pnl_lcb_drawdown_capacity_divergence_review_passed",
             "tiny_live_prep_manifest_has_kill_switch_dry_run_and_zero_live_flags",
@@ -3454,13 +5271,31 @@ def _build_trading_readiness_blocker_burndown(
     strict_fv_promotion_candidate_verification: Mapping[str, Any] | None = None,
     paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+    paper_pnl_lcb_review_package: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     strict_gate_ready = strict_fv_gate.get("ready") is True
     promotion_candidate_verification = strict_fv_promotion_candidate_verification or {}
     paper_canary_package = paper_only_canary_authorization_package or {}
     paper_execution_evidence = paper_canary_execution_evidence_package or {}
+    paper_pnl_review = paper_pnl_lcb_review_package or {}
     paper_attempted = paper_execution_evidence.get("paper_canary_execution_attempted") is True
     paper_evidence_ready = paper_execution_evidence.get("bounded_paper_canary_evidence_ready") is True
+    paper_pnl_lcb_passed = paper_pnl_review.get("pnl_lcb_passed") is True
+    paper_pnl_review_ready = paper_pnl_review.get("review_ready") is True
+    paper_pnl_blockers = (
+        list(paper_pnl_review.get("blockers", []))
+        if isinstance(paper_pnl_review.get("blockers", []), list)
+        else []
+    )
+    paper_pnl_blocker_id = (
+        "paper_pnl_lcb_persistent_negative_across_fresh_samples"
+        if paper_pnl_review_ready and "paper_pnl_lcb_persistent_negative_across_fresh_samples" in paper_pnl_blockers
+        else (
+            "paper_pnl_lcb_negative"
+            if paper_pnl_review_ready and "paper_pnl_lcb_negative" in paper_pnl_blockers
+            else "paper_pnl_lcb_review_missing"
+        )
+    )
     paper_execution_blockers = (
         list(paper_execution_evidence.get("blockers", []))
         if isinstance(paper_execution_evidence.get("blockers", []), list)
@@ -3559,6 +5394,25 @@ def _build_trading_readiness_blocker_burndown(
             "acceptance_gate": "paper_canary_evidence_passes_stop_continue_review",
         },
         {
+            "id": paper_pnl_blocker_id,
+            "status": "cleared" if paper_pnl_lcb_passed else "blocked",
+            "evidence": {
+                "pnl_lcb_passed": paper_pnl_lcb_passed,
+                "review_ready": paper_pnl_review_ready,
+                "row_count": _as_int(paper_pnl_review, "row_count"),
+                "paper_pnl_sample_count": _as_int(paper_pnl_review, "paper_pnl_sample_count"),
+                "markout_ready_count": _as_int(paper_pnl_review, "markout_ready_count"),
+                "capacity_ready_count": _as_int(paper_pnl_review, "capacity_ready_count"),
+                "blockers": paper_pnl_blockers,
+            },
+            "fix_path": str(
+                paper_pnl_review.get(
+                    "required_next_action", "collect_markout_and_drawdown_capacity_evidence_before_lcb_pass"
+                )
+            ),
+            "acceptance_gate": "paper_pnl_lcb_drawdown_capacity_divergence_review_passed",
+        },
+        {
             "id": "live_runtime_not_authorized",
             "status": "blocked",
             "evidence": {
@@ -3590,6 +5444,348 @@ def _build_trading_readiness_blocker_burndown(
     }
 
 
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if isinstance(item, str) and item]
+
+
+def _build_money_extraction_blocker_plan(
+    *,
+    trading_readiness_blocker_burndown: Mapping[str, Any],
+    paper_pnl_lcb_review_package: Mapping[str, Any],
+    fresh_paper_sample_expansion_diagnostics: Mapping[str, Any] | None = None,
+    fresh_payload_candidate_expansion_plan: Mapping[str, Any] | None = None,
+    paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
+    post_quarantine_candidate_pool_repair_package: Mapping[str, Any] | None = None,
+    non_quarantined_family_offline_recalibration_package: Mapping[str, Any] | None = None,
+    non_quarantined_family_offline_recalibration_experiment_results_package: Mapping[str, Any] | None = None,
+    non_quarantined_recalibration_residual_gap_repair_package: Mapping[str, Any] | None = None,
+    broad_same_venue_reprobe: Mapping[str, Any],
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    tiny_live_prep_manifest_package: Mapping[str, Any],
+    capital_prefunding_readiness_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    paper_pnl_passed = paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+    paper_pnl_blockers = _string_list(paper_pnl_lcb_review_package.get("blockers", []))
+    fresh_sample_diagnostics = (
+        fresh_paper_sample_expansion_diagnostics if isinstance(fresh_paper_sample_expansion_diagnostics, Mapping) else {}
+    )
+    fresh_payload_expansion = (
+        fresh_payload_candidate_expansion_plan if isinstance(fresh_payload_candidate_expansion_plan, Mapping) else {}
+    )
+    fresh_sample_action = str(fresh_sample_diagnostics.get("required_next_action") or "")
+    fresh_payload_action = str(fresh_payload_expansion.get("required_next_action") or "")
+    candidate_quality_repair = (
+        paper_candidate_quality_repair_plan if isinstance(paper_candidate_quality_repair_plan, Mapping) else {}
+    )
+    post_quarantine_pool_repair = (
+        post_quarantine_candidate_pool_repair_package
+        if isinstance(post_quarantine_candidate_pool_repair_package, Mapping)
+        else {}
+    )
+    post_quarantine_pool_action = str(post_quarantine_pool_repair.get("required_next_action") or "")
+    post_quarantine_pool_active = post_quarantine_pool_repair.get("quarantine_created_pool_shortfall") is True
+    non_quarantined_recalibration = (
+        non_quarantined_family_offline_recalibration_package
+        if isinstance(non_quarantined_family_offline_recalibration_package, Mapping)
+        else {}
+    )
+    non_quarantined_recalibration_action = str(non_quarantined_recalibration.get("required_next_action") or "")
+    non_quarantined_recalibration_results = (
+        non_quarantined_family_offline_recalibration_experiment_results_package
+        if isinstance(non_quarantined_family_offline_recalibration_experiment_results_package, Mapping)
+        else {}
+    )
+    non_quarantined_recalibration_results_action = str(
+        non_quarantined_recalibration_results.get("required_next_action") or ""
+    )
+    non_quarantined_recalibration_results_active = bool(
+        non_quarantined_recalibration_results.get("status")
+        or _as_int(non_quarantined_recalibration_results, "experiment_attempted_count") > 0
+    )
+    non_quarantined_residual_gap_repair = (
+        non_quarantined_recalibration_residual_gap_repair_package
+        if isinstance(non_quarantined_recalibration_residual_gap_repair_package, Mapping)
+        else {}
+    )
+    non_quarantined_residual_gap_repair_action = str(
+        non_quarantined_residual_gap_repair.get("required_next_action") or ""
+    )
+    non_quarantined_residual_gap_repair_active = (
+        _as_int(non_quarantined_residual_gap_repair, "repair_candidate_count") > 0
+    )
+    candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
+    candidate_quality_status = str(candidate_quality_repair.get("status") or "")
+    candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
+    fresh_sample_status = str(fresh_sample_diagnostics.get("status") or "")
+    fresh_payload_status = str(fresh_payload_expansion.get("status") or "")
+    if fresh_sample_status and not paper_pnl_passed:
+        paper_pnl_blockers = list(
+            dict.fromkeys(paper_pnl_blockers + _string_list(fresh_sample_diagnostics.get("blockers", [])))
+        )
+    if fresh_payload_status.startswith("blocked_") and not paper_pnl_passed:
+        paper_pnl_blockers = list(
+            dict.fromkeys(paper_pnl_blockers + _string_list(fresh_payload_expansion.get("blockers", [])))
+        )
+    if candidate_quality_repair_required and not paper_pnl_passed:
+        paper_pnl_blockers = list(
+            dict.fromkeys(paper_pnl_blockers + _string_list(candidate_quality_repair.get("blockers", [])))
+        )
+    paper_pnl_next_action = (
+        "collect_fresh_paper_samples_until_lcb_passes"
+        if not paper_pnl_passed
+        else "prepare_tiny_live_prep_manifest_inputs_without_authorization"
+    )
+    if not paper_pnl_passed and fresh_sample_action:
+        paper_pnl_next_action = fresh_sample_action
+    if not paper_pnl_passed and fresh_payload_status.startswith("blocked_") and fresh_payload_action:
+        paper_pnl_next_action = fresh_payload_action
+    if not paper_pnl_passed and candidate_quality_repair_required and candidate_quality_action:
+        paper_pnl_next_action = candidate_quality_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and post_quarantine_pool_action
+    ):
+        paper_pnl_next_action = post_quarantine_pool_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and non_quarantined_recalibration_action
+    ):
+        paper_pnl_next_action = non_quarantined_recalibration_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and non_quarantined_recalibration_results_active
+        and non_quarantined_recalibration_results_action
+    ):
+        paper_pnl_next_action = non_quarantined_recalibration_results_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and non_quarantined_residual_gap_repair_active
+        and non_quarantined_residual_gap_repair_action
+    ):
+        paper_pnl_next_action = non_quarantined_residual_gap_repair_action
+    paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
+
+    same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
+    same_venue_positive_count = _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count")
+    same_venue_blockers: dict[str, Any] = {}
+    same_venue_fv_reasons = _as_dict(broad_same_venue_reprobe, "fair_value_unavailable_reason_counts")
+    same_venue_fill_reasons = _as_dict(broad_same_venue_reprobe, "fill_realism_blocker_counts")
+    if same_venue_fv_reasons:
+        same_venue_blockers["fair_value_unavailable_reason_counts"] = same_venue_fv_reasons
+    if same_venue_fill_reasons:
+        same_venue_blockers["fill_realism_blocker_counts"] = same_venue_fill_reasons
+    same_venue_status = "cleared" if same_venue_positive_count > 0 else "blocked"
+
+    exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
+    cross_venue_ev_available = _as_int(cross_venue_ev, "ev_available_count")
+    cross_venue_positive = _as_int(cross_venue_ev, "positive_after_cost_count")
+    cross_venue_status = "cleared" if exact_pair_count > 0 and cross_venue_positive > 0 else "blocked"
+
+    tiny_live_ready = tiny_live_prep_manifest_package.get("operator_review_manifest_ready") is True
+    funding_ready = capital_prefunding_readiness_package.get("ready_to_load_funds") is True
+
+    tracks = [
+        {
+            "id": "paper_pnl_lcb",
+            "priority": 1,
+            "status": paper_pnl_status,
+            "evidence": {
+                "review_ready": paper_pnl_lcb_review_package.get("review_ready") is True,
+                "pnl_lcb_passed": paper_pnl_passed,
+                "paper_pnl_sample_count": _as_int(paper_pnl_lcb_review_package, "paper_pnl_sample_count"),
+                "markout_ready_count": _as_int(paper_pnl_lcb_review_package, "markout_ready_count"),
+                "capacity_ready_count": _as_int(paper_pnl_lcb_review_package, "capacity_ready_count"),
+                "mean_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("mean_paper_pnl")),
+                "median_paper_pnl": _snapshot_finite_float(paper_pnl_lcb_review_package.get("median_paper_pnl")),
+                "lower_confidence_bound": _snapshot_finite_float(
+                    paper_pnl_lcb_review_package.get("lower_confidence_bound")
+                ),
+                "fresh_sample_expansion_status": fresh_sample_status,
+                "fresh_payload_candidate_expansion_status": fresh_payload_status,
+                "candidate_quality_repair_status": candidate_quality_status,
+                "negative_segment_count": _as_int(candidate_quality_repair, "negative_segment_count"),
+                "non_positive_segment_count": _as_int(candidate_quality_repair, "non_positive_segment_count"),
+                "worst_segment": candidate_quality_repair.get("worst_segment"),
+                "missing_executable_payload_count": _as_int(
+                    fresh_payload_expansion,
+                    "missing_executable_payload_count",
+                ),
+                "missing_payload_family_count": _as_int(
+                    fresh_payload_expansion,
+                    "missing_payload_family_count",
+                ),
+                "current_positive_expectation_candidate_count": _as_int(
+                    fresh_sample_diagnostics,
+                    "current_positive_expectation_candidate_count",
+                ),
+                "minimum_positive_expectation_candidate_count": _as_int(
+                    fresh_sample_diagnostics,
+                    "minimum_positive_expectation_candidate_count",
+                ),
+                "post_quarantine_candidate_pool_strategy": post_quarantine_pool_repair.get("recommended_strategy"),
+                "post_quarantine_current_candidate_count": _as_int(
+                    post_quarantine_pool_repair,
+                    "current_candidate_count",
+                ),
+                "post_quarantine_minimum_positive_expectation_candidate_count": _as_int(
+                    post_quarantine_pool_repair,
+                    "minimum_positive_expectation_candidate_count",
+                ),
+                "post_quarantine_non_quarantined_repair_candidate_count": _as_int(
+                    post_quarantine_pool_repair,
+                    "non_quarantined_repair_candidate_count",
+                ),
+                "non_quarantined_offline_recalibration_status": non_quarantined_recalibration.get("status"),
+                "non_quarantined_offline_recalibration_family_count": _as_int(
+                    non_quarantined_recalibration,
+                    "family_candidate_count",
+                ),
+                "non_quarantined_offline_recalibration_preferred_family_order": _string_list(
+                    non_quarantined_recalibration.get("preferred_family_order", [])
+                ),
+                "non_quarantined_offline_recalibration_result_status": non_quarantined_recalibration_results.get(
+                    "status"
+                ),
+                "non_quarantined_offline_recalibration_experiment_attempted_count": _as_int(
+                    non_quarantined_recalibration_results,
+                    "experiment_attempted_count",
+                ),
+                "non_quarantined_offline_recalibration_experiment_passed_count": _as_int(
+                    non_quarantined_recalibration_results,
+                    "experiment_passed_count",
+                ),
+                "non_quarantined_offline_recalibration_residual_gap_counts": _as_dict(
+                    non_quarantined_recalibration_results,
+                    "residual_gap_counts",
+                ),
+                "non_quarantined_residual_gap_repair_status": non_quarantined_residual_gap_repair.get(
+                    "status"
+                ),
+                "non_quarantined_residual_gap_repair_candidate_count": _as_int(
+                    non_quarantined_residual_gap_repair,
+                    "repair_candidate_count",
+                ),
+                "non_quarantined_residual_gap_repair_counts": _as_dict(
+                    non_quarantined_residual_gap_repair,
+                    "gap_repair_counts",
+                ),
+                "non_quarantined_residual_gap_repair_preferred_family_order": _string_list(
+                    non_quarantined_residual_gap_repair.get("preferred_family_order", [])
+                ),
+            },
+            "blockers": paper_pnl_blockers,
+            "next_action": paper_pnl_next_action,
+        },
+        {
+            "id": "same_venue_reprobe",
+            "priority": 2,
+            "status": same_venue_status,
+            "evidence": {
+                "candidate_count": _as_int(broad_same_venue_reprobe, "candidate_count"),
+                "fresh_quote_candidate_count": _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count"),
+                "fill_capacity_ready_count": _as_int(broad_same_venue_reprobe, "fill_capacity_ready_count"),
+                "fair_value_available_count": same_venue_fv_count,
+                "after_cost_edge_available_count": _as_int(
+                    broad_same_venue_reprobe,
+                    "after_cost_edge_available_count",
+                ),
+                "positive_after_cost_edge_count": same_venue_positive_count,
+            },
+            "blockers": same_venue_blockers,
+            "next_action": "repair_reprobe_requested_notional_and_strict_fv_linkage"
+            if same_venue_status == "blocked"
+            else "promote_only_through_paper_review_boundary",
+        },
+        {
+            "id": "cross_venue_locked_arbitrage",
+            "priority": 3,
+            "status": cross_venue_status,
+            "evidence": {
+                "candidate_pair_count": _as_int(cross_venue_outcome_arbitrage, "candidate_pair_count"),
+                "exact_pair_count": exact_pair_count,
+                "ev_available_count": cross_venue_ev_available,
+                "positive_after_cost_count": cross_venue_positive,
+                "fee_provenance_ready": cross_venue_outcome_arbitrage.get("fee_provenance_ready") is True,
+                "fee_state_counts": _as_dict(cross_venue_outcome_arbitrage, "fee_state_counts")
+                or _as_dict(cross_venue_ev, "fee_state_counts"),
+                "non_exact_reason_counts": _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts"),
+            },
+            "blockers": {
+                "non_exact_reason_counts": _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts"),
+                "fee_state_counts": _as_dict(cross_venue_outcome_arbitrage, "fee_state_counts")
+                or _as_dict(cross_venue_ev, "fee_state_counts"),
+            },
+            "next_action": "repair_contract_exactness_side_polarity_and_fee_provenance"
+            if cross_venue_status == "blocked"
+            else "rank_exact_positive_after_cost_pairs_for_paper_review_only",
+        },
+        {
+            "id": "tiny_live_prep",
+            "priority": 4,
+            "status": "cleared" if tiny_live_ready else "blocked",
+            "evidence": {
+                "operator_review_manifest_ready": tiny_live_ready,
+                "ready_for_live_submit": False,
+                "live_vs_shadow_divergence_ready_count": _as_int(
+                    tiny_live_prep_manifest_package,
+                    "live_vs_shadow_divergence_ready_count",
+                ),
+            },
+            "blockers": _string_list(tiny_live_prep_manifest_package.get("blockers", [])),
+            "next_action": "complete_live_vs_shadow_telemetry_after_paper_lcb_passes",
+        },
+        {
+            "id": "funding_and_live_submit",
+            "priority": 5,
+            "status": "cleared" if funding_ready else "blocked",
+            "evidence": {
+                "ready_to_load_funds": False,
+                "capital_deposit_recommended": False,
+                "max_recommended_funding_usd": 0.0,
+                "ready_for_live_submit": False,
+            },
+            "blockers": _string_list(capital_prefunding_readiness_package.get("blockers", [])),
+            "next_action": "await_separate_funding_and_live_submit_approval_after_all_evidence_gates",
+        },
+    ]
+    primary_blocker = next((track for track in tracks if track["status"] != "cleared"), tracks[-1])
+    return {
+        "version": 1,
+        "schema_version": "money_extraction_blocker_plan_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_to_load_funds": False,
+        "ready_for_live_submit": False,
+        "trading_ready": False,
+        "readiness_signal_is_authorization": False,
+        "primary_blocker_id": str(trading_readiness_blocker_burndown.get("next_blocker_id") or primary_blocker["id"]),
+        "primary_track_id": str(primary_blocker["id"]),
+        "required_next_action": str(primary_blocker["next_action"]),
+        "do_not_do": [
+            "do_not_enable_live_submit",
+            "do_not_load_funds",
+            "do_not_change_runtime_policy",
+            "do_not_relax_probability_fee_freshness_or_lcb_gates",
+        ],
+        "tracks": tracks,
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -3606,6 +5802,7 @@ def _build_plan_compliance(
     manual_paper_review_authorization_boundary: Mapping[str, Any] | None = None,
     paper_only_canary_authorization_package: Mapping[str, Any] | None = None,
     paper_canary_execution_evidence_package: Mapping[str, Any] | None = None,
+    paper_candidate_quality_repair_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     monetization_percent = 20
     if _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count") > 0:
@@ -3716,6 +5913,18 @@ def _build_plan_compliance(
     )
     if has_paper_only_canary_authorization_package:
         monetization_percent += 5
+    canary_authorization_package = paper_only_canary_authorization_package or {}
+    has_fail_closed_negative_segment_quarantine = bool(
+        isinstance(canary_authorization_package, Mapping)
+        and _as_int(canary_authorization_package, "quarantined_negative_segment_candidate_count") > 0
+        and canary_authorization_package.get("paper_execution_authorized") is False
+        and canary_authorization_package.get("live_execution_authorized") is False
+        and _as_int(canary_authorization_package, "paper_authorized_count") == 0
+        and _as_int(canary_authorization_package, "live_authorized_count") == 0
+        and _as_int(canary_authorization_package, "runtime_policy_eligible_count") == 0
+    )
+    if has_fail_closed_negative_segment_quarantine:
+        monetization_percent += 5
     paper_execution_evidence = paper_canary_execution_evidence_package or {}
     has_paper_canary_execution_attempt = bool(paper_execution_evidence.get("paper_canary_execution_attempted") is True)
     has_bounded_paper_canary_evidence = bool(
@@ -3725,11 +5934,34 @@ def _build_plan_compliance(
         monetization_percent += 2
     if has_bounded_paper_canary_evidence:
         monetization_percent += 3
+    candidate_quality_repair = paper_candidate_quality_repair_plan or {}
+    has_fail_closed_candidate_quality_repair = bool(
+        isinstance(candidate_quality_repair, Mapping)
+        and candidate_quality_repair.get("candidate_quality_repair_required") is True
+        and _as_int(candidate_quality_repair, "negative_segment_count") > 0
+        and _as_int(candidate_quality_repair, "positive_segment_count") == 0
+        and candidate_quality_repair.get("paper_execution_authorized") is False
+        and candidate_quality_repair.get("live_execution_authorized") is False
+        and candidate_quality_repair.get("runtime_policy_eligible") is False
+        and candidate_quality_repair.get("ready_to_load_funds") is False
+        and candidate_quality_repair.get("ready_for_live_submit") is False
+    )
+    if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair:
+        monetization_percent += 5
     if strict_fv_gate.get("ready") is True:
         monetization_percent = max(monetization_percent, 45)
-    monetization_percent = min(monetization_percent, 95 if has_bounded_paper_canary_evidence else 92)
+    monetization_percent = min(
+        monetization_percent,
+        100
+        if has_bounded_paper_canary_evidence
+        and has_fail_closed_candidate_quality_repair
+        and (has_paper_only_canary_authorization_package or has_fail_closed_negative_segment_quarantine)
+        else (95 if has_bounded_paper_canary_evidence else 92),
+    )
     overall_status = (
-        "paper_canary_evidence_ready"
+        "paper_lcb_failed_candidate_quality_repair_ready"
+        if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair
+        else "paper_canary_evidence_ready"
         if has_bounded_paper_canary_evidence
         else (
             "paper_canary_payload_blocked"
@@ -3742,7 +5974,14 @@ def _build_plan_compliance(
         )
     )
     next_success_metric = (
-        "paper_pnl_lcb_drawdown_capacity_divergence_review"
+        str(
+            candidate_quality_repair.get(
+                "required_next_action",
+                "repair_or_disable_negative_candidate_segments_before_more_paper_sampling",
+            )
+        )
+        if has_bounded_paper_canary_evidence and has_fail_closed_candidate_quality_repair
+        else "paper_pnl_lcb_drawdown_capacity_divergence_review"
         if has_bounded_paper_canary_evidence
         else (
             str(paper_execution_evidence.get("required_next_action", "materialize_executable_paper_order_payloads_before_canary_rerun"))
@@ -3797,6 +6036,13 @@ def _build_plan_compliance(
         ),
         "ci_local_validation_substrate_percent": 80,
         "monetization_evidence_chain_percent": monetization_percent,
+        "monetization_readiness_percent": monetization_percent,
+        "metric_semantics": {
+            "current_plan_compliance_percent": "implementation-plan adherence; not capital/live-trading readiness",
+            "monetization_readiness_percent": "monetization evidence-chain progress toward tiny-live readiness",
+        },
+        "readiness_signal_is_authorization": False,
+        "capital_or_live_ready": False,
         "strict_fv_gate_ready": bool(strict_fv_gate.get("ready", False)),
         "overall_status": overall_status,
         "next_success_metric": next_success_metric,
@@ -4107,6 +6353,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
     shadow_replay_path = _latest(artifacts_dir, "shadow-execution-replay-cycle-*.json")
     paper_canary_execution_path = _latest(artifacts_dir, "paper-only-canary-execution-*.json")
+    paper_markout_reprobe_path = _latest(artifacts_dir, "paper-markout-reprobe-*.json")
     cycle_path = _latest_cycle_artifact(artifacts_dir)
 
     outcome = _read_json(outcome_path)
@@ -4119,6 +6366,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
     shadow_replay = _read_json(shadow_replay_path)
     paper_canary_execution_payload = _read_json(paper_canary_execution_path)
+    paper_markout_reprobe_payload = _read_json(paper_markout_reprobe_path)
+    paper_canary_execution_history = _read_paper_canary_execution_history(artifacts_dir)
+    paper_markout_reprobe_history = _read_paper_markout_reprobe_history(artifacts_dir)
     cycle = _read_json(cycle_path)
     shadow_replay_summary = _as_dict(shadow_replay, "summary")
 
@@ -4275,6 +6525,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     same_venue_candidate_audit = _build_same_venue_candidate_audit(cycle_summary)
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
+    same_venue_reprobe_repair_queue = _build_same_venue_reprobe_repair_queue(
+        broad_same_venue_reprobe,
+        source_payload=broad_same_venue_reprobe_payload,
+    )
     oos_window_stability = _build_oos_window_stability_summary(cycle)
     forecast_policy_pnl_counterfactual = _build_forecast_policy_pnl_counterfactual_summary(cycle)
     forecast_scorecard_repair = _build_forecast_scorecard_repair_summary(forecast_scorecard_repair_payload)
@@ -4329,9 +6583,65 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
     )
+    markout_payload = paper_markout_reprobe_payload if paper_markout_reprobe_payload.get("schema_version") == "paper_markout_reprobe_v1" else cycle
     paper_canary_execution_evidence_package = _build_paper_canary_execution_evidence_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_artifact=paper_canary_execution_payload,
+        markout_cycle_payload=markout_payload,
+    )
+    paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+    )
+    paper_pnl_lcb_history_review_package = _build_paper_pnl_lcb_history_review_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_history=paper_canary_execution_history,
+        paper_markout_reprobe_history=paper_markout_reprobe_history,
+    )
+    effective_paper_pnl_lcb_review_package = (
+        paper_pnl_lcb_history_review_package
+        if paper_pnl_lcb_history_review_package.get("review_ready") is True
+        else paper_pnl_lcb_review_package
+    )
+    paper_candidate_quality_repair_plan = _build_paper_candidate_quality_repair_plan(
+        effective_paper_pnl_lcb_review_package
+    )
+    single_venue_paper_only_canary_authorization_package = _build_paper_only_canary_authorization_package(
+        manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
+        strict_fv_gate=single_venue_strict_fv_promotion_gate,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+    )
+    fresh_paper_sample_expansion_diagnostics = _build_fresh_paper_sample_expansion_diagnostics(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_artifact=paper_canary_execution_payload,
+        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
+        paper_canary_execution_history=paper_canary_execution_history,
+    )
+    fresh_payload_candidate_expansion_plan = _build_fresh_payload_candidate_expansion_plan(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_canary_execution_artifact=paper_canary_execution_payload,
+        fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
+    )
+    post_quarantine_candidate_pool_repair_package = _build_post_quarantine_candidate_pool_repair_package(
+        paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+        forecast_scorecard_repair=forecast_scorecard_repair,
+        same_venue_reprobe_repair_queue=same_venue_reprobe_repair_queue,
+    )
+    non_quarantined_family_offline_recalibration_package = _build_non_quarantined_family_offline_recalibration_package(
+        post_quarantine_candidate_pool_repair_package=post_quarantine_candidate_pool_repair_package,
+    )
+    non_quarantined_family_offline_recalibration_experiment_results_package = (
+        _build_non_quarantined_family_offline_recalibration_experiment_results_package(
+            non_quarantined_family_offline_recalibration_package=non_quarantined_family_offline_recalibration_package,
+        )
+    )
+    non_quarantined_recalibration_residual_gap_repair_package = (
+        _build_non_quarantined_recalibration_residual_gap_repair_package(
+            non_quarantined_family_offline_recalibration_experiment_results_package=(
+                non_quarantined_family_offline_recalibration_experiment_results_package
+            ),
+        )
     )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
@@ -4340,20 +6650,18 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         strict_fv_promotion_candidate_verification=single_venue_strict_fv_promotion_candidate_verification,
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-    )
-    paper_pnl_lcb_review_package = _build_paper_pnl_lcb_review_package(
-        paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
     )
     tiny_live_prep_manifest_package = _build_tiny_live_prep_manifest_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
     )
     capital_prefunding_readiness_package = _build_capital_prefunding_readiness_package(
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
-        paper_pnl_lcb_review_package=paper_pnl_lcb_review_package,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
     )
     funding_approval_boundary_package = _build_funding_approval_boundary_package(
@@ -4364,6 +6672,26 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         funding_approval_boundary_package=funding_approval_boundary_package,
         capital_prefunding_readiness_package=capital_prefunding_readiness_package,
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+    )
+    money_extraction_blocker_plan = _build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown=trading_readiness_blocker_burndown,
+        paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
+        fresh_paper_sample_expansion_diagnostics=fresh_paper_sample_expansion_diagnostics,
+        fresh_payload_candidate_expansion_plan=fresh_payload_candidate_expansion_plan,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
+        post_quarantine_candidate_pool_repair_package=post_quarantine_candidate_pool_repair_package,
+        non_quarantined_family_offline_recalibration_package=non_quarantined_family_offline_recalibration_package,
+        non_quarantined_family_offline_recalibration_experiment_results_package=(
+            non_quarantined_family_offline_recalibration_experiment_results_package
+        ),
+        non_quarantined_recalibration_residual_gap_repair_package=(
+            non_quarantined_recalibration_residual_gap_repair_package
+        ),
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
+        cross_venue_ev=cross_venue_ev,
+        tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
+        capital_prefunding_readiness_package=capital_prefunding_readiness_package,
     )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
@@ -4380,6 +6708,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
         paper_only_canary_authorization_package=single_venue_paper_only_canary_authorization_package,
         paper_canary_execution_evidence_package=paper_canary_execution_evidence_package,
+        paper_candidate_quality_repair_plan=paper_candidate_quality_repair_plan,
     )
     single_venue_economics_governance_funnel = _build_single_venue_economics_governance_funnel(
         cycle_summary,
@@ -4405,6 +6734,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
             "shadow_execution_replay": shadow_replay_path.name if shadow_replay_path else None,
             "paper_canary_execution": paper_canary_execution_path.name if paper_canary_execution_path else None,
+            "paper_markout_reprobe": paper_markout_reprobe_path.name if paper_markout_reprobe_path else None,
         },
         "cross_venue_outcome_arbitrage": cross_venue_outcome_arbitrage,
         "cross_venue_ev": cross_venue_ev,
@@ -4421,6 +6751,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
+        "same_venue_reprobe_repair_queue": same_venue_reprobe_repair_queue,
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
         "oos_window_stability": oos_window_stability,
         "forecast_scorecard_repair": forecast_scorecard_repair,
@@ -4440,11 +6771,25 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "single_venue_paper_only_canary_authorization_package": single_venue_paper_only_canary_authorization_package,
         "trading_readiness_blocker_burndown": trading_readiness_blocker_burndown,
         "paper_canary_execution_evidence_package": paper_canary_execution_evidence_package,
+        "fresh_paper_sample_expansion_diagnostics": fresh_paper_sample_expansion_diagnostics,
+        "fresh_payload_candidate_expansion_plan": fresh_payload_candidate_expansion_plan,
+        "post_quarantine_candidate_pool_repair_package": post_quarantine_candidate_pool_repair_package,
+        "non_quarantined_family_offline_recalibration_package": non_quarantined_family_offline_recalibration_package,
+        "non_quarantined_family_offline_recalibration_experiment_results_package": (
+            non_quarantined_family_offline_recalibration_experiment_results_package
+        ),
+        "non_quarantined_recalibration_residual_gap_repair_package": (
+            non_quarantined_recalibration_residual_gap_repair_package
+        ),
+        "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
+        "paper_pnl_lcb_history_review_package": paper_pnl_lcb_history_review_package,
+        "effective_paper_pnl_lcb_review_package": effective_paper_pnl_lcb_review_package,
         "tiny_live_prep_manifest_package": tiny_live_prep_manifest_package,
         "capital_prefunding_readiness_package": capital_prefunding_readiness_package,
         "funding_approval_boundary_package": funding_approval_boundary_package,
         "live_submit_approval_boundary_package": live_submit_approval_boundary_package,
+        "money_extraction_blocker_plan": money_extraction_blocker_plan,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

@@ -264,7 +264,7 @@ Acceptance:
 
 ### Phase 7 — Paper-only shortlist and later canary
 
-**Objective:** Produce max 1-3 human-review candidates, still no live execution.
+**Objective:** Produce a bounded human-review candidate batch, still no live execution. In the current Paper PnL / LCB track this batch must carry up to five rows so it can satisfy the downstream sample floor.
 
 Acceptance for paper-only shortlist:
 
@@ -436,3 +436,35 @@ Fresh observe `cycle 1778921231` shows the current live sample has no fully shad
 - Overall monetization readiness remains blocked-before-paper-funnel.
 - Latest slice adds `single_venue_manual_paper_review_authorization_boundary`: a fail-closed manual-decision boundary derived only from paper-only shortlist review rows. It marks the review boundary ready while forcing `runtime_policy_eligible=false`, `strict_fv_ready=false`, `paper_execution_authorized=false`, and `live_execution_authorized=false` until a separate explicit authorization command/runbook exists.
 - Success for the next slice is strict scorecard/FV gate repair or a separately approved paper-only canary package; runtime/live authorization is still out of scope.
+
+## Implementation status — 2026-05-17 paper PnL / LCB hardening
+
+Follow-up slice after PR #31 adds the first paper-PnL proof hardening without changing live/funding authorization:
+
+- `scripts/run_paper_only_canary.py` now carries richer paper-fill evidence from observe artifacts into the bounded paper-only artifact:
+  - executable order-book snapshot id;
+  - book timestamp;
+  - quote age;
+  - capacity p10 / max safe order size;
+  - markout price/window;
+  - adverse-selection reserve;
+  - book-walk simulated fill metadata and fill-quality label.
+- `scripts/analyze_money_readiness_snapshot.py` now treats `capacity_divergence_bps` as necessary but not sufficient: capacity p10 / max safe size must support intended paper notional.
+- Paper PnL / LCB review now surfaces unique candidate/market counts and per-segment review rows, blocks aggregate positive LCB if one candidate or one market dominates the sample, and now also blocks high sample concentration before tiny-live prep (`top_candidate_sample_share` / `top_market_sample_share` > 60%). The exact 60% boundary is regression-tested as allowed so the threshold stays explicit.
+- Paper-only shortlist/review now carries up to five rows through shortlist -> manual boundary -> canary authorization, and canary authorization requires at least five offline-positive candidates, matching the downstream Paper PnL / LCB minimum-row gate so a too-small paper batch does not masquerade as trading-readiness evidence.
+- Tiny-live prep now requires a full paper-mode live-vs-shadow divergence telemetry schema instead of treating `capacity_divergence_bps` alone as enough:
+  - expected limit/fill;
+  - paper simulated fill;
+  - explicit placeholder for future live observed fill;
+  - spread at decision/submit;
+  - quote age;
+  - slippage/adverse-selection deltas;
+  - cancel/replace/rejection fields;
+  - post-trade markout and mode;
+  - quote/book freshness cap (`quote_age_seconds <= 300s`), so stale but otherwise complete telemetry still blocks operator readiness.
+
+Safety contract preserved:
+
+- no live submit/cancel/replace/signer/runtime-policy paths touched;
+- paper/live execution authorization remains fail-closed in summary packages;
+- `ready_for_live_submit` and `ready_to_load_funds` remain outside this slice.

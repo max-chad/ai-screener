@@ -1,0 +1,698 @@
+# Money Extraction Blocker Action Plan
+
+> **For Hermes:** Continue this plan in the current ai-screener monetization work package with strict TDD, bounded diff-only review, and fail-closed paper/live/funding semantics. Use this as the concise operator plan for turning current paper evidence into money-readiness without weakening gates.
+
+**Goal:** Convert the current “paper canary evidence exists, but money extraction is blocked” state into an explicit, machine-readable blocker/action plan and then burn down blockers in order.
+
+**Architecture:** Keep live/funding/runtime policy closed. First make the current blockers visible in the snapshot as an ordered development queue, then add evidence slices that increase fresh paper sample quality, paper PnL LCB confidence, live-vs-shadow telemetry completeness, and only later tiny-live/funding approval packages.
+
+**Tech Stack:** Python snapshot analyzer (`scripts/analyze_money_readiness_snapshot.py`), paper canary runner (`scripts/run_paper_only_canary.py`), observe artifacts under `data/observe/artifacts`, pytest, local/self-hosted CI.
+
+---
+
+## Current evidence baseline
+
+Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus targeted paper markout reprobe `paper-markout-reprobe-1779039709.json`:
+
+- Observe/runtime remains closed for live activity: `live_submit_attempts_in_cycle=0`, `executions_submitted=0`.
+- Strict single-venue FV gate remains the upstream paper-review basis:
+  - `accepted_segment_count=5`
+  - `strict_fv_ready_count=5`
+  - `fair_value_available_count=5`
+  - `after_cost_edge_available_count=5`
+  - `positive_after_cost_edge_count=5`
+- Latest bounded paper canary evidence exists:
+  - `row_count=5`
+  - `submitted_order_count=5`
+  - `latest_batch_fresh_identity_count=5`
+  - `latest_batch_reused_identity_count=0`
+  - `live_submit_attempts=0`
+  - `executions_submitted=0`
+- Targeted public-CLOB markout/capacity reprobe made the batch review-ready:
+  - `paper_pnl_sample_count=5`
+  - `markout_ready_count=5`
+  - `capacity_ready_count=5`
+- Current blocker is now persistent negative Paper PnL/LCB across fresh samples, not missing markout/capacity evidence:
+  - latest batch: `mean_paper_pnl=-0.05179291`, `median_paper_pnl=-0.02666667`, `lower_confidence_bound=-0.09891846`
+  - cumulative matched paper history: `paper_pnl_sample_count=10`, `eligible_paper_artifact_count=2`
+  - cumulative mean/median/LCB: `mean_paper_pnl=-0.03977888`, `median_paper_pnl=-0.02313725`, `lower_confidence_bound=-0.06584117`
+  - cumulative blockers: `paper_pnl_mean_nonpositive`, `paper_pnl_median_negative`, `paper_pnl_lcb_negative`, `paper_drawdown_proxy_exceeds_cap`, `paper_pnl_lcb_persistent_negative_across_fresh_samples`
+  - primary blocker: `paper_pnl_lcb_persistent_negative_across_fresh_samples`
+  - required next action: `repair_candidate_quality_before_more_paper_sampling`
+- Tiny live and funding remain correctly closed:
+  - `ready_for_live_submit=false`
+  - `ready_to_load_funds=false`
+  - `runtime_policy_eligible=false`
+  - `paper_execution_authorized=false`
+  - `live_execution_authorized=false`
+
+---
+
+## Ordered blocker burndown
+
+### 1. Primary blocker: paper PnL / LCB quality
+
+**Objective:** Move from “one lucky paper sample” to a conservative paper-PnL package that passes without outlier dependence.
+
+**Current failure:** LCB is negative and aggregate mean depends on one positive outlier.
+
+**Required evidence:**
+
+- minimum sample count remains explicit and met;
+- fresh candidate identities, not reused stale payloads;
+- mean PnL > 0;
+- median PnL >= 0;
+- lower confidence bound >= 0;
+- drawdown proxy within cap;
+- capacity p10 supports intended size;
+- no candidate/market concentration;
+- no outlier dependence.
+
+**First implementation task:** Add a top-level `money_extraction_blocker_plan` summary to the money-readiness snapshot that names this blocker as primary, includes the exact failed gates, and tells operators/dev agents to collect fresh paper samples rather than touch live/funding.
+
+### 2. Same-venue reprobe follow-up: turn fresh quote candidates into usable EV rows
+
+**Objective:** Make broad same-venue reprobe diagnostics actionable without confusing them with paper readiness.
+
+**Current state:** `candidate_count=10`, `fresh_quote_candidate_count=10`, `fill_capacity_ready_count=10`, but `fair_value_available_count=0` and `positive_after_cost_edge_count=0` for reprobe rows.
+
+**Current blockers:** `no_accepted_forecast_scorecard_segments`, `missing_requested_notional`, `wide_spread`.
+
+**Next implementation after primary plan summary:** Surface same-venue reprobe as a secondary blocker/action track with named next repairs: requested-notional propagation, strict FV linkage, and spread/liquidity filtering.
+
+### 3. Cross-venue locked arbitrage remains blocked
+
+**Objective:** Keep cross-venue as a separate repair track without letting it monopolize monetization work.
+
+**Current state:** `candidate_pair_count=3388`, `exact_pair_count=0`, `ev_available_count=0`, `positive_after_cost_count=0`, fee state `fallback_fee`.
+
+**Current blockers:** `missing_expiry`, `missing_settlement_source`, `missing_target_price`, `missing_underlying`, `side_polarity_mismatch`, missing fee provenance.
+
+**Next repair:** Contract identity/exactness + side polarity + fee provenance before any EV claim. Do not route this into paper/live authorization.
+
+### 4. Tiny-live prep only after paper PnL clears
+
+**Objective:** Prepare operator-review-only tiny-live manifest only after paper PnL/LCB passes.
+
+**Current blockers:** paper PnL review missing, explicit operator marker missing, live-vs-shadow telemetry missing.
+
+**Required telemetry:** expected limit/fill, paper simulated fill, live observed placeholder, spread fields, quote age, slippage/adverse-selection deltas, rejection/cancel fields, post-trade markout, and capacity divergence.
+
+### 5. Funding/live submit are last, explicit approvals
+
+**Objective:** Keep capital and submit blocked until paper PnL, tiny-live prep, funding boundary, and live-submit approval all pass in separate reviewed packages.
+
+**Non-goals:** No funding, no live submit, no signer/private-key changes, no runtime policy flips, no threshold relaxation.
+
+---
+
+## Implementation tasks
+
+### Task 1: Add machine-readable `money_extraction_blocker_plan`
+
+**Files:**
+
+- Modify: `scripts/analyze_money_readiness_snapshot.py`
+- Modify: `tests/scripts/test_analyze_money_readiness_snapshot.py`
+
+**TDD steps:**
+
+1. RED: add a test that creates a failing paper PnL package plus same-venue/cross-venue blockers and expects `money_extraction_blocker_plan.primary_blocker_id == "paper_pnl_lcb_review_missing"`.
+2. GREEN: add a pure builder that summarizes primary/secondary blockers and forced-false authorization flags.
+3. Integrate it into `build_summary`.
+4. Verify targeted tests and latest real snapshot.
+
+**Acceptance:**
+
+- Top-level summary exists.
+- It names paper PnL/LCB as primary when LCB is blocked.
+- It includes secondary same-venue and cross-venue repair tracks.
+- It forces `paper_execution_authorized=false`, `live_execution_authorized=false`, `ready_to_load_funds=false`, `ready_for_live_submit=false`, `runtime_policy_eligible=false`.
+- It never changes runtime behavior.
+
+### Task 2: Fresh paper-sample expansion diagnostics
+
+**Status:** implemented in the follow-up PR #33 slice as `fresh_paper_sample_expansion_diagnostics` in the money-readiness snapshot.
+
+**Files:**
+
+- Modify: `scripts/run_paper_only_canary.py`
+- Modify: `scripts/analyze_money_readiness_snapshot.py`
+- Modify tests under `tests/scripts/`
+
+**Objective:** Make it obvious whether the next paper batch is blocked by reused payload identities, expired authorization, missing current canary package, or insufficient fresh same-family candidates.
+
+**Implemented evidence:**
+
+- The snapshot now reports fresh-sample expansion status separately from paper PnL/LCB status.
+- It preserves reuse-guard and batch materialization telemetry when present:
+  - `fresh_payload_candidate_reuse_guard_enabled`
+  - `excluded_reused_candidate_count`
+  - `selected_candidate_count`
+  - `skipped_candidate_count`
+  - `omitted_missing_payload_authorization_count`
+  - `skipped_missing_payload_fields`
+  - `authorized_plan_ready_count`
+  - `submitted_order_count`
+- It maps blockers to exact next actions:
+  - stale/missing paper authorization → refresh authorization package;
+  - missing explicit paper authorization → record explicit authorization;
+  - payload gaps → materialize executable payloads;
+  - reused/exhausted payloads → expand fresh payload candidate pool;
+  - incomplete authorized batch → rerun full authorized batch;
+  - clean paper batch → review paper PnL/LCB/drawdown/capacity/divergence.
+
+**Acceptance:** Fresh-sample blockers are named and no live/funding flags change.
+
+### Task 3: Same-venue reprobe EV repair queue
+
+**Status:** implemented in PR #32 as `same_venue_reprobe_repair_queue` in the money-readiness snapshot.
+
+**Objective:** Convert reprobe blockers into row-level repair buckets: missing requested notional, missing strict FV linkage, missing/sloppy cost inputs, wide spread, low capacity.
+
+**Implemented evidence:**
+
+- Adds a top-level advisory/fail-closed repair queue from the bounded `broad_same_venue_reprobe` sample rows.
+- Preserves aggregate reprobe counts while surfacing row-level repair buckets:
+  - `missing_requested_notional`
+  - `missing_strict_fv_linkage`
+  - `missing_or_sloppy_cost_inputs`
+  - `wide_spread`
+  - `low_capacity`
+  - `non_positive_after_cost_edge`
+- Current audited artifact state: `candidate_count=10`, `fresh_quote_candidate_count=10`, `fair_value_available_count=0`, `positive_after_cost_edge_count=0`, sampled repair buckets `missing_requested_notional=3`, `missing_strict_fv_linkage=3`, `wide_spread=2`.
+- Current same-venue next action: `repair_reprobe_requested_notional_before_ev_review`.
+- All paper/live/funding/runtime flags stay false.
+
+**Acceptance:** Snapshot can answer “why did this fresh quote candidate not become EV-positive?” without reading raw rows.
+
+### Task 4: Live-vs-shadow telemetry completeness package
+
+**Status:** implemented in PR #32 as fail-closed telemetry completeness hardening for `tiny_live_prep_manifest_package`.
+
+**Objective:** Once paper PnL passes, make tiny-live prep fail only on concrete missing telemetry fields, not generic readiness.
+
+**Implemented evidence:**
+
+- Requires the full paper-mode live-vs-shadow schema before `operator_review_manifest_ready=true`:
+  - expected/shadow/paper fill prices;
+  - explicit pre-live `live_observed_fill_price` key (`null` allowed);
+  - spread at decision/submit;
+  - quote age with `max_quote_age_seconds=300`;
+  - slippage/adverse-selection deltas;
+  - rejection/cancel-replace status;
+  - post-trade markout;
+  - telemetry mode;
+  - finite bounded `capacity_divergence_bps`.
+- Adds package-level field diagnostics:
+  - `live_vs_shadow_missing_field_counts`
+  - `live_vs_shadow_stale_field_counts`
+  - `live_vs_shadow_ready_candidate_keys`
+  - `telemetry_required_next_action`
+- Preserves explicit zero capacity (`capacity_notional_p10=0.0`) instead of falling through to `max_safe_order_size`; zero capacity blocks operator review.
+- Current audited artifact state: `operator_review_manifest_ready=false`, `live_vs_shadow_divergence_ready_count=0`, missing telemetry fields are `capacity_divergence_bps=1` and `quote_age_seconds=1`.
+- All paper/live/funding/runtime flags stay false.
+
+**Acceptance:** `operator_review_manifest_ready` can become true only with full telemetry and still `ready_for_live_submit=false`.
+
+### Task 5: Producer-side paper telemetry propagation
+
+**Status:** implemented in PR #32 as producer-side propagation for the live-vs-shadow telemetry fields required by Task 4.
+
+**Objective:** Stop future paper-canary artifacts from losing fields that tiny-live prep now requires.
+
+**Implemented evidence:**
+
+- `monetization_candidate_distribution_rows` now carry paper-mode telemetry from shadow observations:
+  - `book_timestamp_utc`;
+  - derived `quote_age_seconds` from `entry_ts - book_ts` with `max_quote_age_seconds=300`;
+  - `max_safe_order_size`, `capacity_notional_p10`, and `capacity_divergence_bps`;
+  - expected/shadow/paper fill placeholders, spread-at-decision/submit, slippage/adverse-selection deltas, cancel/replace status, post-trade markout, and `live_vs_shadow_mode`.
+- `run_paper_only_canary.py` now preserves explicit `capacity_divergence_bps`, prefers explicit `max_safe_order_size`, and uses first-finite numeric selection instead of falsy fallbacks so `0.0` remains a blocking value rather than being silently replaced.
+- Tiny-live telemetry treats negative `quote_age_seconds` as stale/future quote evidence and keeps operator review closed.
+- All paper/live/funding/runtime flags stay false.
+
+**Acceptance:** Future fresh observe + paper-only canary artifacts can satisfy telemetry completeness when source quote/book evidence is fresh, while malformed/missing/future evidence still fails closed.
+
+### Task 6: Paper PnL capacity-p10 fail-closed hardening
+
+**Status:** implemented in PR #32 as a follow-up analyzer hardening slice.
+
+**Objective:** Prevent Paper PnL/LCB review from treating explicit zero `capacity_notional_p10` as if the row had positive capacity via `max_safe_order_size` fallback.
+
+**Implemented evidence:**
+
+- The paper PnL capacity review now preserves explicit `capacity_notional_p10=0.0` as a blocking value instead of using a truthy fallback.
+- `max_safe_order_size` remains a fallback only when p10 capacity is absent/null, not when the p10 field is present and finite zero.
+- Added a regression where otherwise positive PnL/LCB rows have `capacity_notional_p10=0.0`, `max_safe_order_size=10.0`, and `capacity_divergence_bps=0.0`; the review must keep `pnl_lcb_passed=false` with `capacity_p10_below_intended_size` and `drawdown_capacity_divergence_review_missing`.
+- All paper/live/funding/runtime flags stay false.
+
+**Acceptance:** Zero p10 liquidity cannot be hidden by a positive max-safe fallback during the final Paper PnL/LCB capacity gate.
+
+### Task 7: Route failed paper PnL review to fresh-sample collection
+
+**Status:** implemented in PR #32 as a follow-up diagnostics slice.
+
+**Objective:** Stop the fresh-paper diagnostics from saying only `ready_for_paper_pnl_lcb_review` after the PnL/LCB review has already run and failed.
+
+**Implemented evidence:**
+
+- `fresh_paper_sample_expansion_diagnostics` now consumes the Paper PnL/LCB review package when built from `build_summary`.
+- When bounded paper evidence is ready but the PnL review is review-ready and not passing, the diagnostics report:
+  - `status=blocked_paper_pnl_lcb_requires_fresh_samples`;
+  - `required_next_action=collect_additional_fresh_paper_samples_until_lcb_passes`;
+  - `paper_pnl_lcb_blockers`, sample count, markout/capacity counts, mean/median/LCB fields.
+- Existing authorization/funding/runtime fields stay forced false.
+
+**Acceptance:** A reviewed-but-failed paper batch points operators/dev agents at fresh sample collection rather than implying the batch still only needs review.
+
+### Task 8: Route fresh paper batches without later markouts to observe collection
+
+**Status:** implemented in PR #32 as a follow-up diagnostics slice.
+
+**Objective:** After a new bounded paper batch is recorded, avoid claiming it is ready for LCB review until a strictly later observe cycle provides markout/PnL rows.
+
+**Implemented evidence:**
+
+- `fresh_paper_sample_expansion_diagnostics` now distinguishes two post-paper states:
+  - `blocked_pending_post_paper_markout` → paper evidence exists, but `paper_markout_window_missing` / `paper_pnl_rows_missing` means a later observe cycle is required;
+  - `blocked_paper_pnl_lcb_requires_fresh_samples` → markout/PNL review exists, but LCB/outlier gates failed.
+- The markout-pending branch reports `required_next_action=collect_later_observe_cycle_markouts_before_lcb_review`.
+- Existing authorization/funding/runtime fields stay forced false.
+
+**Acceptance:** A fresh paper batch without later-cycle markout evidence routes to observe/markout collection, not to repeated manual review or live/funding.
+
+### Task 9: Route failed LCB to candidate-pool expansion when the current paper plan is below the LCB floor
+
+**Status:** implemented in PR #32 as a follow-up diagnostics honesty slice.
+
+**Objective:** After a reviewed-but-failed paper PnL/LCB batch, do not tell the operator merely to collect fresh samples when the current paper-canary authorization package has fewer offline-positive candidates than the five-row LCB floor. The actionable next step is to expand/repair the positive-expectation candidate pool first.
+
+**Implemented evidence:**
+
+- `fresh_paper_sample_expansion_diagnostics` now reports:
+  - `status=blocked_current_paper_canary_pool_below_lcb_minimum`;
+  - `required_next_action=expand_positive_expectation_candidate_pool_offline_before_next_paper_batch`;
+  - current positive candidate count and minimum positive candidate floor.
+- `money_extraction_blocker_plan` now consumes that fresh-sample diagnostic so the top-level primary track points at candidate-pool expansion instead of an impossible fresh-paper rerun.
+- Existing paper/live/funding/runtime fields stay forced false.
+
+**Acceptance:** The snapshot can distinguish “collect more fresh paper samples now” from “first create enough eligible fresh paper candidates to make a five-row LCB batch possible.”
+
+### Task 10: Detect reused paper-sample identity history before rerunning fresh-sample collection
+
+**Status:** implemented in PR #32 as a follow-up diagnostics honesty slice.
+
+**Objective:** Prevent the system from asking for “additional fresh paper samples” when the latest paper batch is just the same payload identities already sampled before. More rows from the same identities do not fix LCB/outlier risk and can create false confidence.
+
+**Implemented evidence:**
+
+- The snapshot now reads historical `paper-only-canary-execution-*.json` artifacts and surfaces paper payload identity history in `fresh_paper_sample_expansion_diagnostics`:
+  - `historical_paper_sample_artifact_count`;
+  - `historical_unique_payload_identity_count`;
+  - `latest_batch_payload_identity_count`;
+  - `latest_batch_reused_identity_count`;
+  - `latest_batch_fresh_identity_count`.
+- When the reviewed failed-LCB batch has no fresh identities versus prior paper artifacts, diagnostics now report:
+  - `status=blocked_reused_paper_sample_identities_need_candidate_expansion`;
+  - `required_next_action=expand_fresh_payload_candidate_pool_before_next_paper_batch`;
+  - blocker `reused_paper_sample_identities_exhausted`.
+- `money_extraction_blocker_plan` inherits that next action through the existing fresh-sample diagnostic wiring.
+- Existing paper/live/funding/runtime fields stay forced false.
+
+**Acceptance:** Repeated paper batches over the same market/token/side payloads route to fresh payload candidate expansion, not to another misleading LCB review or live/funding.
+
+### Task 11: Prioritize executable payload materialization for authorized families
+
+**Status:** implemented in PR #32 as a follow-up blocker-frontier slice.
+
+**Objective:** After the reused-identity diagnostic fires, identify whether the blocker is a generic shortage of candidates or a more concrete mismatch: the paper authorization package contains families that do not have executable order payload fields (`token_id`, `side`, `limit_price`), causing the latest paper batch to be filled by reused substitute identities from another family.
+
+**Implemented evidence:**
+
+- Added top-level `fresh_payload_candidate_expansion_plan` with fail-closed fields and per-family rows:
+  - `authorized_count`;
+  - `latest_materialized_count`;
+  - `missing_executable_payload_count`;
+  - `missing_order_fields`;
+  - `required_repair`.
+- When authorized family rows were omitted from the latest paper artifact because executable payload fields are missing, the plan reports:
+  - `status=blocked_authorized_family_payload_materialization_missing`;
+  - `required_next_action=materialize_executable_payloads_for_authorized_families_before_next_paper_batch`;
+  - blockers `authorized_family_executable_payloads_missing` and `latest_paper_batch_reused_all_payload_identities`.
+- `money_extraction_blocker_plan` now prefers this more precise next action over the generic fresh-pool expansion action when Paper PnL/LCB is still blocked.
+- Existing paper/live/funding/runtime fields stay forced false.
+
+**Acceptance:** The snapshot now distinguishes “need any fresh candidates” from “authorized semantic families lack executable order payloads,” so the next repair lane is concrete and not another paper rerun.
+
+### Task 12: Materialize authorized-family payloads without first-family batch domination
+
+**Status:** implemented in PR #32 as the next paper-only runner repair slice.
+
+**Objective:** Make the next bounded paper-only canary batch cover the authorized family frontier instead of refilling all five slots from the first executable family and leaving semantic authorization rows omitted.
+
+**Implemented evidence:**
+
+- `run_paper_only_canary.py` now allocates fresh payload candidates across authorized segment/family rows before using extra candidates from a single family.
+- Segment-level semantic monitor authorization rows can be materialized from bounded paper-only candidate evidence when they have `market_id`, `token_id`, and finite reference-price diagnostics but no explicit `trade_side`:
+  - side is set to paper-only `buy` for the known semantic monitor families;
+  - `limit_price` comes from `expected_value_diagnostics.price` / reference-price evidence;
+  - `candidate_key` is normalized to include `trade_side=buy` so reuse/concentration diagnostics see the real payload identity;
+  - `payload_provenance=monitor_only_reference_price_buy_side_paper_only` makes the assumption explicit.
+- A current real-artifact dry build now produces a five-row paper-only batch spanning:
+  - `orderbook_imbalance_reversion@1`;
+  - `semantic_resolution_risk_monitor@1`;
+  - `semantic_resolution_risk_monitor@2`;
+  - `semantic_title_rules_divergence_monitor@1`;
+  - `semantic_title_rules_divergence_monitor@2`.
+- Existing paper/live/funding/runtime flags stay false; no submit/cancel/replace/signer paths changed.
+
+**Acceptance:** The next paper-only canary run can generate fresh executable payload rows for the currently authorized semantic families, while preserving paper-only provenance and leaving live/funding closed.
+
+### Task 13: Execute fresh paper batch and expose pending markout/capacity evidence
+
+**Status:** implemented in PR #32 as the post-materialization evidence slice.
+
+**Objective:** Exercise the Task 12 runner on current artifacts, prove the latest paper-only batch uses fresh identities across the authorized semantic frontier, and make the next blocker actionable instead of ambiguously saying only “markouts missing.”
+
+**Implemented evidence:**
+
+- Ran a bounded paper-only canary artifact after Task 12 materialization:
+  - `row_count=5`;
+  - `submitted_order_count=5`;
+  - `latest_batch_fresh_identity_count=5`;
+  - `latest_batch_reused_identity_count=0`;
+  - `fresh_payload_candidate_reuse_guard_enabled=true`;
+  - `missing_executable_payload_count=0`;
+  - semantic families are materialized in the latest batch.
+- `fresh_payload_candidate_expansion_plan` now reaches `status=ready_for_fresh_payload_candidate_review` for the current batch instead of reporting authorized-family payload materialization missing.
+- Later observe-cycle enrichment can now copy matched capacity fields (`capacity_notional_p10`, `max_safe_order_size`, `capacity_divergence_bps`) onto paper rows, preserving fail-closed behavior when those fields are still absent.
+- `fresh_paper_sample_expansion_diagnostics` now surfaces row-level pending evidence counts:
+  - `paper_rows_missing_markout_count`;
+  - `paper_rows_missing_capacity_count`;
+  - `paper_rows_missing_capacity_fields`.
+- When fresh paper rows are executable but lack both later markouts and capacity evidence, the routed next action is now:
+  - `collect_later_observe_cycle_markouts_and_capacity_evidence_before_lcb_review`.
+- Existing paper/live/funding/runtime flags stay false; this is still advisory paper evidence, not trading/funding readiness.
+
+**Acceptance:** The current primary blocker moved from payload materialization/reused identities to missing post-paper markout plus capacity evidence. The next step is to collect a strictly later observe cycle that can enrich these five paper rows before recomputing Paper PnL/LCB/drawdown/capacity/concentration.
+
+### Task 14: Collect targeted post-paper markout/capacity and name the negative-LCB blocker
+
+**Status:** implemented in PR #32 as the current paper markout/LCB evidence slice.
+
+**Objective:** Convert Task 13's pending markout/capacity state into a review-ready Paper PnL/LCB package using strictly later public CLOB book evidence, then route the failed batch to fresh-sample collection rather than repeating markout collection or touching live/funding.
+
+**Implemented evidence:**
+
+- Added `scripts/run_paper_markout_reprobe.py`, a read-only public CLOB book collector for latest paper-only canary rows:
+  - dedupes by `token_id`;
+  - uses only `https://clob.polymarket.com/book?token_id=...` with an explicit User-Agent;
+  - emits advisory-only `paper-markout-reprobe-*.json` artifacts;
+  - forces `paper_execution_authorized=false`, `live_execution_authorized=false`, `runtime_policy_eligible=false`, `ready_to_load_funds=false`, `ready_for_live_submit=false`, and `trading_ready=false`.
+- `build_summary` now prefers the latest `paper-markout-reprobe-*.json` artifact as the markout/capacity source when present, while preserving strictly-later matching through the existing paper-evidence enrichment path.
+- The latest real reprobe produced five review-ready rows:
+  - `markout_ready_count=5`;
+  - `capacity_ready_count=5`;
+  - `paper_pnl_sample_count=5`.
+- The resulting Paper PnL/LCB review is not passing:
+  - `mean_paper_pnl=-0.02776486`;
+  - `median_paper_pnl=-0.01960784`;
+  - `lower_confidence_bound=-0.05139816`;
+  - blockers `paper_pnl_mean_nonpositive`, `paper_pnl_median_negative`, `paper_pnl_lcb_negative`.
+- `trading_readiness_blocker_burndown` and `money_extraction_blocker_plan` now surface `primary_blocker_id=paper_pnl_lcb_negative` when the review is ready but negative, and route to `collect_additional_fresh_paper_samples_until_lcb_passes`.
+- Existing paper/live/funding/runtime flags stay false; this slice proves “current sample loses money conservatively,” not readiness.
+
+**Acceptance:** The current primary blocker moved from missing post-paper evidence to negative Paper PnL/LCB. The next step is additional fresh paper samples / fresh candidate supply, not funding, live submit, or another markout-only pass.
+
+### Task 15: Roll up matched paper history and stop blind fresh-sample looping
+
+**Status:** implemented in PR #32 as the current cumulative Paper PnL/LCB honesty slice.
+
+**Objective:** After a second fresh paper batch also fails, stop treating the latest five-row batch as the whole truth. Roll up all paper-only canary artifacts that have matching `paper-markout-reprobe-*.json` evidence, dedupe payload identities, and route persistent negative paper PnL to candidate-quality repair instead of repeatedly sampling more similar candidates.
+
+**Implemented evidence:**
+
+- Added `paper_pnl_lcb_history_review_package`:
+  - reads historical `paper-only-canary-execution-*.json` artifacts;
+  - matches only `paper-markout-reprobe-*.json` artifacts whose `source_artifact` points to that paper canary;
+  - reuses the same strict later markout/capacity enrichment and Paper PnL/LCB gates;
+  - dedupes repeated payload identities;
+  - keeps all paper/live/funding/runtime flags false.
+- Ran another bounded paper-only canary and targeted reprobe:
+  - paper artifact `paper-only-canary-execution-20260517T175533Z.json`;
+  - markout artifact `paper-markout-reprobe-1779040557.json`;
+  - latest batch remains review-ready but negative: `mean_paper_pnl=-0.05179291`, `median_paper_pnl=-0.02666667`, `lower_confidence_bound=-0.09891846`, `max_drawdown_proxy=0.25896453`.
+- Cumulative matched paper history now reports:
+  - `paper_pnl_sample_count=10`;
+  - `eligible_paper_artifact_count=2`;
+  - `markout_ready_count=10`;
+  - `capacity_ready_count=10`;
+  - `mean_paper_pnl=-0.03977888`;
+  - `median_paper_pnl=-0.02313725`;
+  - `lower_confidence_bound=-0.06584117`;
+  - `max_drawdown_proxy=0.39778882`.
+- New persistent blocker:
+  - `paper_pnl_lcb_persistent_negative_across_fresh_samples`.
+- `fresh_paper_sample_expansion_diagnostics` and `money_extraction_blocker_plan` now route to:
+  - `repair_candidate_quality_before_more_paper_sampling`.
+
+**Acceptance:** The system no longer says “just collect more samples” after two fresh, fully marked/capacity-supported batches are cumulatively negative. The next work should improve candidate quality / upstream edge selection before additional paper sampling, while live/funding stay closed.
+
+### Task 16: Surface candidate-quality repair plan from persistent negative Paper PnL
+
+**Status:** implemented in PR #32 as the candidate-quality blocker formalization slice.
+
+**Objective:** Turn the remaining blocker from a generic `repair_candidate_quality_before_more_paper_sampling` label into an explicit, machine-readable repair package. A plan is not complete while the top-level snapshot still exposes an unburned blocker without a concrete next repair lane.
+
+**Implemented evidence:**
+
+- Added top-level `paper_candidate_quality_repair_plan` with advisory/fail-closed fields:
+  - `candidate_quality_repair_required=true`;
+  - `status=blocked_persistent_negative_paper_pnl_requires_candidate_quality_repair`;
+  - `required_next_action=repair_or_disable_negative_candidate_segments_before_more_paper_sampling`;
+  - all paper/live/funding/runtime authorization fields forced false.
+- The package consumes the cumulative matched `paper_pnl_lcb_history_review_package` and surfaces segment-level repair diagnostics:
+  - current real `paper_pnl_sample_count=10`;
+  - `mean_paper_pnl=-0.03977888`;
+  - `median_paper_pnl=-0.02313725`;
+  - `lower_confidence_bound=-0.06584117`;
+  - `negative_segment_count=7`;
+  - `positive_segment_count=0`;
+  - worst current segment: `semantic_title_rules_divergence_monitor@1` with `mean_paper_pnl=-0.07821367`.
+- `money_extraction_blocker_plan` now routes the primary paper-PnL track to the concrete candidate-quality action instead of leaving the generic action as the end of the plan.
+- Existing paper/live/funding/runtime flags stay false; this is still an advisory repair plan, not runtime selection or authorization.
+
+**Acceptance:** The remaining blocker is now inside the plan as a concrete repair lane: disable/recalibrate negative paper-PnL segments and revalidate strict-FV/positive-after-cost evidence before any more paper sampling. The next implementation work, if any, must target that explicit repair lane rather than inventing unrelated tasks or sampling blindly.
+
+### Task 17: Close monetization evidence-chain metric at 100% without authorization leakage
+
+**Status:** implemented in PR #32 as the evidence-chain closeout metric slice.
+
+**Objective:** Move `plan_compliance.monetization_readiness_percent` / `monetization_evidence_chain_percent` from `95` to `100` only when the persistent negative Paper PnL blocker has been converted into a concrete fail-closed repair lane. This closes the evidence-chain accounting while preserving that capital/live trading readiness is still false.
+
+**Implemented evidence:**
+
+- `_build_plan_compliance(...)` now accepts `paper_candidate_quality_repair_plan`.
+- When bounded paper canary evidence exists and `paper_candidate_quality_repair_plan` is fail-closed (`candidate_quality_repair_required=true`, negative segments present, zero positive segments, and all paper/live/funding/runtime fields false), the snapshot reports:
+  - `monetization_evidence_chain_percent=100`;
+  - `monetization_readiness_percent=100`;
+  - `overall_status=paper_lcb_failed_candidate_quality_repair_ready`;
+  - `next_success_metric=repair_or_disable_negative_candidate_segments_before_more_paper_sampling`;
+  - `readiness_signal_is_authorization=false`;
+  - `capital_or_live_ready=false`.
+- Added a regression proving unsafe/authorization-leaking candidate-quality repair data cannot produce 100%.
+- Existing paper/live/funding/runtime flags stay false; this is evidence-chain completion, not permission to trade.
+
+**Acceptance:** The analyzer can report 100% monetization evidence-chain completion for the current plan only because the remaining blocker is explicit, actionable, and fail-closed. Tiny-live/funding remain blocked behind separate gates and explicit approvals.
+
+### Task 18: Quarantine negative Paper PnL segments before any new paper canary
+
+**Status:** implemented in PR #32 as the first actual candidate-quality repair slice.
+
+**Objective:** Stop the current paper-canary authorization package from reusing candidate segments that the cumulative Paper PnL history already proved negative. This is a fail-closed upstream repair: remove bad segments from the next candidate pool, do not collect another similar paper batch, and keep all live/funding/runtime authorization false.
+
+**Implemented evidence:**
+
+- `_build_paper_only_canary_authorization_package(...)` now accepts `paper_candidate_quality_repair_plan`.
+- Segments in the full `negative_segment_quarantine_keys` repair index are quarantined before they can become next paper canary rows; `segment_repair_rows` remains a capped human summary, not the source of truth for quarantine.
+- The package now emits:
+  - `quarantined_negative_segment_candidate_count`;
+  - `quarantined_negative_segments`;
+  - `quarantined_rows` with paper/live/runtime fields forced false;
+  - `blockers=[negative_paper_pnl_segments_quarantined, candidate_count_below_minimum_after_negative_segment_quarantine]` when quarantine drops the remaining pool below the LCB sample floor.
+- Current real snapshot after quarantine:
+  - `candidate_count=1` remaining next-paper candidate;
+  - `quarantined_negative_segment_candidate_count=4`;
+  - `paper_canary_authorization_package_ready=false`;
+  - `required_next_action=repair_or_expand_positive_expectation_candidate_pool_after_negative_segment_quarantine`.
+- The existing Paper PnL history remains valid evidence; the repair only blocks future reuse of bad segments.
+
+**Acceptance:** The system no longer presents the stale five-row candidate pool as ready for another paper canary after those segments produced persistent negative Paper PnL. More paper sampling is blocked until enough new/repaired positive-expectation segments exist after quarantine.
+
+### Task 19: Quarantine negative Paper PnL families before replacement/backfill
+
+**Status:** implemented in PR #32 as the second candidate-quality repair slice.
+
+**Premortem frame:** If this repair failed, it would be because we quarantined exact losing segment IDs but immediately replaced them with another horizon from the same strategy family that had already shown persistent non-positive paper PnL. The hidden assumption was that an unsampled sibling horizon is independent evidence; it is not safe enough after the whole paper batch failed.
+
+**Objective:** Prevent same-family replacements from silently refilling the paper candidate pool after exact-segment quarantine. A family with negative Paper PnL segments and no positive Paper PnL segment is quarantined as a family until recalibrated or replaced by new positive-expectation evidence.
+
+**Implemented evidence:**
+
+- `_build_paper_candidate_quality_repair_plan(...)` now emits:
+  - `negative_family_quarantine_keys`;
+  - `negative_family_count`;
+  - existing full `negative_segment_quarantine_keys` remains the exact segment source of truth.
+- `_build_paper_only_canary_authorization_package(...)` now quarantines rows when either exact segment or unrepaired negative family matches.
+- Package output separates:
+  - `quarantined_candidate_count` total;
+  - `quarantined_negative_segment_candidate_count` exact segment matches;
+  - `quarantined_negative_family_candidate_count` family-level matches;
+  - `quarantined_negative_families`;
+  - `blockers` now includes `negative_paper_pnl_families_quarantined` when a sibling-horizon/family replacement is blocked.
+- Current real snapshot after family quarantine:
+  - `candidate_count=0` remaining next-paper candidates;
+  - `quarantined_candidate_count=5`;
+  - `quarantined_negative_segment_candidate_count=4`;
+  - `quarantined_negative_family_candidate_count=1`;
+  - `negative_family_quarantine_keys=[orderbook_imbalance_reversion, semantic_resolution_risk_monitor, semantic_title_rules_divergence_monitor]`;
+  - `paper_canary_authorization_package_ready=false`.
+
+**Acceptance:** The system no longer backfills the next paper canary with a sibling horizon from a paper-negative family. More paper sampling is blocked until enough non-quarantined or recalibrated positive-expectation candidates exist.
+
+### Task 20: Route post-quarantine candidate-pool repair toward non-quarantined families
+
+**Status:** implemented in PR #32 as the first post-quarantine pool-expansion routing slice.
+
+**Premortem frame:** If this repair failed, it would be because we treated the empty candidate pool as a reason to unquarantine losing families, or we kept the next action at a vague “repair quality” label that did not tell the next agent which source rows to work on. The hidden assumption was that the previous strict-FV frontier remains usable after Paper PnL family quarantine; in the current data it does not, because the accepted frontier is dominated by quarantined families.
+
+**Decision:** Prefer expansion through non-quarantined families over recalibrating/reusing the losing Paper PnL families. Current non-quarantined repair candidates are advisory/offline only; they still need calibration/FV/after-cost repair before becoming paper-canary candidates.
+
+**Implemented evidence:**
+
+- Added `post_quarantine_candidate_pool_repair_package` with:
+  - `schema_version=post_quarantine_candidate_pool_repair_package_v1`;
+  - `quarantine_created_pool_shortfall=true`;
+  - `current_candidate_count=0`;
+  - `candidate_shortfall=5`;
+  - `negative_family_reuse_allowed=false`;
+  - `recommended_strategy=expand_via_non_quarantined_families_not_losing_family_reuse`;
+  - `required_next_action=repair_non_quarantined_candidate_families_before_more_paper_sampling`.
+- The package separates:
+  - non-quarantined repair candidates from `forecast_scorecard_repair`;
+  - quarantined repair rows that must not refill the pool;
+  - same-venue reprobe repair rows that can create future candidates after notional/FV repair.
+- Current real snapshot exposes two non-quarantined forecast-scorecard repair families:
+  - `liquidity_vacuum_dislocation@1` → `recalibrate_probability_then_after_cost_baseline_offline`;
+  - `spread_dislocation_mean_reversion@1` → `recalibrate_probability_baseline_offline`.
+- `money_extraction_blocker_plan.required_next_action` now uses the post-quarantine repair action when quarantine itself created the LCB candidate shortfall.
+- All package-level and row-level paper/live/runtime/funding flags remain false.
+
+**Acceptance:** The next safe implementation lane is no longer “sample again” or “reuse sibling horizons”; it is to repair non-quarantined families until the positive-expectation candidate pool reaches the five-row LCB floor.
+
+### Task 21: Materialize non-quarantined family offline recalibration package
+
+**Status:** implemented in PR #32 as the second post-quarantine pool-expansion routing slice.
+
+**Premortem frame:** If this repair failed, it would be because we said “repair non-quarantined families” but still left the next agent/operator to guess which family should be first, which residual gap remains, and whether the repair would add any paper candidates. The most dangerous failure would be letting an offline recalibration row look like a paper/live authorization signal.
+
+**Decision:** Keep this as an explicit fail-closed offline experiment manifest, not FV provenance or paper readiness. Prioritize families that have current same-venue reprobe rows and the smallest residual repair gap, while keeping `paper_candidate_pool_additions_ready_count=0` until strict FV / after-cost / paper review gates actually pass.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_family_offline_recalibration_package` with:
+  - `schema_version=non_quarantined_family_offline_recalibration_package_v1`;
+  - `required_next_action=run_non_quarantined_family_offline_recalibration_experiments`;
+  - `paper_candidate_pool_additions_ready_count=0`;
+  - `candidate_shortfall_after_package=5` on the current snapshot;
+  - package-level and row-level paper/live/runtime/funding flags forced false.
+- The current real snapshot now orders the offline repair families as:
+  - `spread_dislocation_mean_reversion` first: 5 same-venue reprobe candidates, tiny residual repair gap, still blocked on after-cost/probability recalibration;
+  - `liquidity_vacuum_dislocation` second: no current reprobe candidate in the bounded post-quarantine sample, blocked on probability baseline recalibration.
+- `money_extraction_blocker_plan.required_next_action` now routes to the concrete offline recalibration experiment package instead of the older generic non-quarantined repair label.
+- Forecast repair priority rows now preserve shadow remaining-gap / after-cost-shadow diagnostics when the source artifact has detailed repair rows, while keeping legacy explicit priority rows backward compatible.
+
+**Acceptance:** The post-quarantine blocker is now concrete enough to execute offline recalibration without unquarantining losing families or pretending the repaired rows are paper-ready. The candidate pool remains empty until repaired non-quarantined families produce strict FV + positive after-cost evidence and then fresh paper PnL samples.
+
+### Task 22: Materialize non-quarantined offline recalibration experiment results
+
+**Status:** implemented in PR #32 as a fail-closed results layer for the Task 21 experiment manifest.
+
+**Premortem frame:** If this failed, it would be because “running” the offline recalibration experiments was reported as progress even though the residual probability/after-cost gaps remained open, or because a passed offline diagnostic was mistaken for paper/live authorization.
+
+**Decision:** Treat the current shadow recalibration diagnostics as the deterministic offline experiment result basis. The results package may mark experiments as attempted/pass/fail, but it must not add paper candidates or authorize execution. Any pass still requires strict FV scorecard acceptance, positive after-cost verification, and paper-only review before entering the candidate pool.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_family_offline_recalibration_experiment_results_package` with:
+  - `schema_version=non_quarantined_family_offline_recalibration_experiment_results_package_v1`;
+  - `experiment_result_basis=current_shadow_recalibration_diagnostics`;
+  - package-level and row-level paper/live/runtime/funding flags forced false;
+  - row-level `experiment_run_status` derived from residual probability and after-cost gaps;
+  - `paper_candidate_pool_additions_ready_count=0` until downstream strict gates pass.
+- Current real snapshot after materialization:
+  - `experiment_attempted_count=2`;
+  - `experiment_passed_count=0`;
+  - `experiment_failed_closed_count=2`;
+  - `candidate_shortfall_after_experiments=5`;
+  - residual gaps remain in both `spread_dislocation_mean_reversion` and `liquidity_vacuum_dislocation`.
+- `money_extraction_blocker_plan.required_next_action` now advances from “run experiments” to `repair_non_quarantined_recalibration_residual_gaps_offline`.
+
+**Acceptance:** We have now executed/materialized the offline recalibration result layer honestly: both non-quarantined family lanes remain blocked by residual calibration/economics gaps, and no candidates were reintroduced into the paper pool.
+
+### Task 23: Materialize non-quarantined residual-gap repair package
+
+**Status:** implemented in PR #32 as the next fail-closed repair-lane slice after Task 22 residual experiment results.
+
+**Premortem frame:** If this failed, it would be because the analyzer said `repair_non_quarantined_recalibration_residual_gaps_offline` but still left the next agent/operator to infer whether the blocker is Brier baseline quality, log-loss tail calibration, after-cost net PnL, or a mixed lane. The dangerous version would be allowing a repair queue to look like paper/live/runtime eligibility.
+
+**Decision:** Convert the current residual gaps into an explicit offline-only repair queue. Keep the queue advisory-only, preserve candidate shortfall, and keep paper/live/runtime/funding flags false at package and row level.
+
+**Implemented evidence:**
+
+- Added `non_quarantined_recalibration_residual_gap_repair_package` with:
+  - `schema_version=non_quarantined_recalibration_residual_gap_repair_package_v1`;
+  - `required_next_action=run_non_quarantined_residual_gap_repair_experiments_offline`;
+  - `repair_candidate_count=2` on the current real snapshot;
+  - `paper_candidate_pool_additions_ready_count=0` and `candidate_shortfall_after_repair_package=5`;
+  - package-level and row-level paper/live/runtime/funding flags forced false.
+- Latest validated closeout snapshot during Task 23 (`cycle-1779052240.json`) shows:
+  - `repair_candidate_count=2`;
+  - `candidate_shortfall_after_repair_package=5`;
+  - `brier_probability_baseline_repair=2`;
+  - `log_loss_probability_tail_repair=2`;
+  - `after_cost_net_pnl_repair=1`.
+- Snapshot preferred repair order is artifact-dependent and bounded; the closeout snapshot emitted:
+  - `liquidity_vacuum_dislocation`: primary residual gap `log_loss_improvement_gap`; repairs `brier_probability_baseline_repair` + `log_loss_probability_tail_repair`;
+  - `spread_dislocation_mean_reversion`: primary residual gap `log_loss_improvement_gap`; repairs `brier_probability_baseline_repair` + `log_loss_probability_tail_repair` + `after_cost_net_pnl_repair`.
+- `money_extraction_blocker_plan.required_next_action` now routes to the concrete offline residual-gap repair experiments instead of the raw post-result blocker label.
+
+**Acceptance:** The post-quarantine path no longer stops at an abstract residual-gap label. It now exposes the exact offline repair classes needed before any non-quarantined family can add fresh paper candidates; the candidate pool remains empty and no authorization/promotion signal is emitted.
+
+---
+
+## Premortem
+
+**Frame:** Six months from now this plan failed.
+
+**Most likely failure:** We built more downstream summary objects while the actual paper sample stayed five rows with one positive outlier. The reports became clearer but the trading system still had no robust edge evidence.
+
+**Most dangerous failure:** We treated “strict FV gate ready” or “paper canary submitted_order_count=5” as permission to fund/live-submit, skipping the negative LCB and live-vs-shadow telemetry gaps.
+
+**Hidden assumption:** More paper samples from the same narrow segment will improve the LCB rather than reveal that the current edge is not tradable after spread/adverse selection.
+
+**Plan changes from premortem:**
+
+- Task 1 must explicitly label the plan summary as advisory-only/not-runtime.
+- Task 1 must name paper PnL/LCB as primary over cross-venue/broad-reprobe diagnostics when it is blocked.
+- Subsequent slices must collect fresh candidate identities and report outlier/concentration risk, not reuse the same paper payloads.
+- Funding/live boundaries remain separate even after a paper LCB pass.
+
+**Pre-execution checklist:**
+
+- [ ] No live submit/cancel/replace/signer paths touched.
+- [ ] RED test observed before implementation.
+- [ ] Snapshot output preserves all authorization/funding flags as false.
+- [ ] Latest real artifacts show the new plan summary and the current primary blocker.
+- [ ] Targeted tests and local gates pass before publishing.

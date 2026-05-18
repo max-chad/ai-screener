@@ -1,7 +1,8 @@
 # Paper PnL LCB and Hyperliquid Coverage Plan
 
-> **For Hermes:** Continue in PR #31 on `bot/20260516-monetization-local-ci-plan`. This is a development plan, not an execution/funding authorization. Keep paper/live/runtime flags fail-closed unless a later explicit authorization package changes them under review.
+> **Archived baseline:** This plan was originally written for PR #31 on `bot/20260516-monetization-local-ci-plan`. It remains a requirements/provenance document, not current branch routing and not an execution/funding authorization.
 
+> Current implementation truth is audited in `2026-05-17-plan-implementation-audit.md`; stale PR #31 baseline references below are historical provenance, not current routing.
 ## Goal
 
 Turn the current segment-level positive after-cost edge evidence into a reproducible paper-execution evidence chain, while separately explaining and fixing why Hyperliquid observe currently reports only two outcome rows.

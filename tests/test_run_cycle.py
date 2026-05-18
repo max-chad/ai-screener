@@ -1022,7 +1022,6 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["expected_value_diagnostics"]["economics_evidence_complete"] is False
     assert rows[0]["expected_value_diagnostics"]["economic_input_blockers"] == [
         "missing_adverse_selection_evidence",
-        "missing_quote_freshness",
     ]
     assert rows[0]["expected_value_diagnostics"]["spread_cost_probability_bps"] == 12.0
     assert rows[0]["expected_value_diagnostics"]["total_probability_cost_bps"] is None
@@ -1037,6 +1036,23 @@ def test_monetization_candidate_distribution_persists_primary_focus_shadow_rows(
     assert rows[0]["spread_bps"] == 18.0
     assert rows[0]["ask_depth_notional"] == 42.0
     assert rows[0]["book_depth_notional"] == 80.0
+    assert rows[0]["book_timestamp_utc"] == "100"
+    assert rows[0]["quote_age_seconds"] == 1.0
+    assert rows[0]["max_quote_age_seconds"] == 300.0
+    assert rows[0]["max_safe_order_size"] == 5.0
+    assert rows[0]["capacity_notional_p10"] == 5.0
+    assert rows[0]["capacity_divergence_bps"] == 0.0
+    assert rows[0]["expected_limit_price"] == 0.43
+    assert rows[0]["shadow_expected_fill_price"] == 0.43
+    assert rows[0]["paper_simulated_fill_price"] == 0.43
+    assert rows[0]["live_observed_fill_price"] is None
+    assert rows[0]["spread_at_decision_bps"] == 18.0
+    assert rows[0]["spread_at_submit_bps"] == 18.0
+    assert rows[0]["slippage_delta_bps"] == 0.0
+    assert rows[0]["adverse_selection_delta_bps"] == 0.0
+    assert rows[0]["cancel_replace_status"] == "not_applicable_paper_only"
+    assert rows[0]["post_trade_markout_price"] == 0.43
+    assert rows[0]["live_vs_shadow_mode"] == "paper_only_pre_live"
     assert rows[0]["fill_capacity_advisory_only"] is True
     assert rows[0]["fill_capacity_not_for_runtime_policy"] is True
     assert rows[0]["shadow_outcome_ev_diagnostics"] == {

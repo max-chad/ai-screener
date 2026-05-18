@@ -1554,6 +1554,27 @@ def _optional_shadow_float(raw: Any) -> float | None:
     return value
 
 
+def _shadow_distribution_quote_age_seconds(row: ShadowTradeObservation) -> float | None:
+    explicit = _optional_shadow_float(getattr(row, "quote_age_seconds", None))
+    if explicit is not None:
+        return explicit
+    book_ts = _optional_shadow_float(getattr(row, "book_ts", None))
+    entry_ts = _optional_shadow_float(getattr(row, "entry_ts", None))
+    if book_ts is None or entry_ts is None:
+        return None
+    return round(entry_ts - book_ts, 6)
+
+
+def _shadow_distribution_capacity_divergence_bps(capacity_p10: float | None, max_safe_order_size: float | None) -> float | None:
+    if capacity_p10 is None or max_safe_order_size is None:
+        return None
+    if capacity_p10 < 0.0 or max_safe_order_size < 0.0:
+        return None
+    if max_safe_order_size == 0.0:
+        return 0.0 if capacity_p10 == 0.0 else None
+    return round(abs(capacity_p10 - max_safe_order_size) / max_safe_order_size * 10_000.0, 6)
+
+
 def _shadow_distribution_expected_value_diagnostics(
     row: ShadowTradeObservation,
     *,
@@ -1568,8 +1589,8 @@ def _shadow_distribution_expected_value_diagnostics(
     if (fee_bps is None or fee_bps <= 0.0) and row.executable_notional > 0.0 and row.fee_notional > 0.0:
         fee_bps = (row.fee_notional / row.executable_notional) * 10_000.0
     adverse_selection_bps = _optional_shadow_float(getattr(row, "adverse_selection_bps", None))
-    quote_age_seconds = _optional_shadow_float(getattr(row, "quote_age_seconds", None))
-    max_quote_age_seconds = _optional_shadow_float(getattr(row, "max_quote_age_seconds", None))
+    quote_age_seconds = _shadow_distribution_quote_age_seconds(row)
+    max_quote_age_seconds = _optional_shadow_float(getattr(row, "max_quote_age_seconds", None)) or 300.0
     quote_freshness_ready = quote_age_seconds is not None and quote_age_seconds >= 0.0 and (
         max_quote_age_seconds is None or max_quote_age_seconds <= 0.0 or quote_age_seconds <= max_quote_age_seconds
     )
@@ -1669,6 +1690,7 @@ def _shadow_distribution_expected_value_diagnostics(
         "quote_freshness_ready": quote_freshness_ready,
         "quote_freshness_source": "quote_age_seconds" if quote_age_seconds is not None else "missing",
         "quote_age_seconds": round(quote_age_seconds, 6) if quote_age_seconds is not None else None,
+        "max_quote_age_seconds": round(max_quote_age_seconds, 6) if max_quote_age_seconds is not None else None,
         "total_probability_cost_bps": total_probability_cost_bps,
         "break_even_probability": break_even_probability,
         "probability_margin_bps": probability_margin_bps,
@@ -1714,6 +1736,14 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
         spread_cost_probability_bps=spread_cost_bps,
         capacity_notional=capacity_notional if capacity_notional > 0.0 else None,
     )
+    quote_age_seconds = _shadow_distribution_quote_age_seconds(row)
+    max_quote_age_seconds = _optional_shadow_float(getattr(row, "max_quote_age_seconds", None)) or 300.0
+    max_safe_order_size = executable_notional if executable_notional >= 0.0 else None
+    capacity_notional_p10 = max_safe_order_size
+    capacity_divergence_bps = _shadow_distribution_capacity_divergence_bps(
+        capacity_notional_p10,
+        max_safe_order_size,
+    )
     return {
         "candidate_key": candidate_key,
         "cycle_id": int(row.cycle_id),
@@ -1737,6 +1767,24 @@ def _monetization_candidate_distribution_row(row: ShadowTradeObservation) -> dic
         "bid_depth_notional": round(max(0.0, _safe_float(row.bid_depth_notional, 0.0)), 6),
         "ask_depth_notional": round(max(0.0, _safe_float(row.ask_depth_notional, 0.0)), 6),
         "book_depth_notional": round(max(0.0, _safe_float(row.book_depth_notional, 0.0)), 6),
+        "book_timestamp_utc": _candidate_evidence_text(getattr(row, "book_ts", "")),
+        "quote_age_seconds": round(quote_age_seconds, 6) if quote_age_seconds is not None else None,
+        "max_quote_age_seconds": round(max_quote_age_seconds, 6) if max_quote_age_seconds is not None else None,
+        "max_safe_order_size": round(max_safe_order_size, 6) if max_safe_order_size is not None else None,
+        "capacity_notional_p10": round(capacity_notional_p10, 6) if capacity_notional_p10 is not None else None,
+        "capacity_divergence_bps": round(capacity_divergence_bps, 6) if capacity_divergence_bps is not None else None,
+        "expected_limit_price": reference_price,
+        "shadow_expected_fill_price": reference_price,
+        "paper_simulated_fill_price": reference_price,
+        "live_observed_fill_price": None,
+        "spread_at_decision_bps": round(max(0.0, _safe_float(row.spread_bps, 0.0)), 6),
+        "spread_at_submit_bps": round(max(0.0, _safe_float(row.spread_bps, 0.0)), 6),
+        "slippage_delta_bps": 0.0,
+        "adverse_selection_delta_bps": 0.0,
+        "rejection_reason": None,
+        "cancel_replace_status": "not_applicable_paper_only",
+        "post_trade_markout_price": reference_price,
+        "live_vs_shadow_mode": "paper_only_pre_live",
         "fill_capacity_advisory_only": True,
         "fill_capacity_not_for_runtime_policy": True,
         "expected_value_input_diagnostics": {
