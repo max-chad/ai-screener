@@ -106,9 +106,9 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 **Implemented evidence:**
 
 - Reads the latest `polymarket-constraint-graph-source-rows-cycle-*.json` alongside the graph artifact.
-- Groups blocked `missing_rules_provenance` graph rows by `event_id + relation_group`.
+- Groups blocked resolution-source provenance graph rows (`missing_rules_provenance` and `generic_rules_provenance`) by `event_id + relation_group`.
 - Emits a bounded repair package with:
-  - `missing_rules_provenance_blocked_count`;
+  - `missing_rules_provenance_blocked_count`, `generic_rules_provenance_blocked_count`, and `resolution_source_provenance_blocked_count`;
   - full source-row `rules_source_status_counts`;
   - per-frontier `source_row_status_counts`;
   - `rules_text_available_count` and `rules_text_is_admissible_proof=false`;
@@ -122,16 +122,16 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 **Current observed result:**
 
 - `schema_version=constraint_graph_resolution_source_provenance_repair_package_v2`
-- `missing_rules_provenance_blocked_count=28` in the graph artifact; current grouped source repair frontier is `repair_row_count=23` / `source_row_count=48`.
-- `materialization_status_counts={"missing_named_resolution_source": 48}`
+- `missing_rules_provenance_blocked_count=24`, `generic_rules_provenance_blocked_count=0`, `resolution_source_provenance_blocked_count=24` in the current graph artifact; grouped source repair frontier is `repair_row_count=24` / `source_row_count=56`.
+- `materialization_status_counts={"missing_named_resolution_source": 56}`
 - `materialized_named_source_group_count=0`
-- `falsification_required_group_count=23`
-- `repair_status_counts={"falsify_or_drop_missing_named_resolution_source_rows": 48}`
+- `falsification_required_group_count=24`
+- `repair_status_counts={"falsify_or_drop_missing_named_resolution_source_rows": 56}`
 - paper/live/funding/runtime remain false.
 
 **Follow-up implemented:** The package now recomputes source materialization from accepted fields (`resolution_source`, `resolutionSource`, `rules_source`) instead of trusting advisory `rules_source_status`. It classifies each blocked group as either ready for graph rebuild after named source materialization or needing falsification/drop because the source is missing/generic. `rules_text`, question/title text, and `public_source_provenance` remain explicitly non-admissible.
 
-**Producer repair implemented:** `polymarket_constraint_graph_source_rows` is now schema v2 for fresh cycles. It preserves explicit upstream named sources from market/event fields (`resolution_source`, `resolutionSource`, `rules_source`, and nested `event`/`events[]` variants) with `accepted_source_field` and `rules_source_materialization`, while still refusing to mint a source from rules prose. Snapshot packages also surface `source_artifact_materialization_counts` when present.
+**Producer/graph repair implemented:** `polymarket_constraint_graph_source_rows` is now schema v2 for fresh cycles. It preserves explicit upstream named sources from market/event fields (`resolution_source`, `resolutionSource`, `rules_source`, and nested `event`/`events[]` variants) with `accepted_source_field` and `rules_source_materialization`, while still refusing to mint a source from rules prose. Snapshot packages also surface `source_artifact_materialization_counts` when present. Constraint-graph generation now blocks generic explicit resolution sources as `generic_rules_provenance` before emitting candidate rows; a generic source can enter the repair/falsification queue, but cannot become a candidate with only an internal `resolution_risk_status=blocked` label.
 
 **Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
 

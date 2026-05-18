@@ -16,7 +16,7 @@ def _row(
     depth_notional: float = 25.0,
     relation_group: str = "btc-close-range",
     threshold: float | None = None,
-    rules_source: str = "polymarket_gamma_market_rules",
+    rules_source: str = "Coinbase BTC-USD index",
 ) -> dict[str, object]:
     return {
         "venue": "polymarket",
@@ -89,10 +89,13 @@ def test_constraint_graph_classifies_named_resolution_source_as_clear_but_blocks
         ],
         min_edge_bps=100.0,
     )
-    assert generic["candidate_count"] == 1
-    generic_candidate = generic["candidates"][0]
-    assert generic_candidate["resolution_risk_status"] == "blocked"
-    assert generic_candidate["resolution_source_blocker"] == "generic_resolution_source"
+    assert generic["candidate_count"] == 0
+    assert generic["blocked_count"] == 1
+    generic_blocked = generic["blocked_rows"][0]
+    assert generic_blocked["blockers"] == ["generic_rules_provenance"]
+    assert generic["blocker_counts"] == {"generic_rules_provenance": 1}
+    assert generic_blocked["paper_execution_authorized"] is False
+    assert generic_blocked["live_execution_authorized"] is False
 
 
 def test_constraint_graph_marks_fill_replay_ready_only_with_complete_row_level_replay_proof() -> None:

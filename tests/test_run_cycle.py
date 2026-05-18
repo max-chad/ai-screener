@@ -9329,7 +9329,7 @@ def test_polymarket_constraint_graph_summary_writes_source_and_graph_artifacts(t
                     "event_slug": "event-a-basket",
                     "outcomes": ["A", "B", "C"],
                     "clob_token_ids": ["token-a", "token-b", "token-c"],
-                    "resolution_source": "official",
+                    "resolution_source": "Chainlink BTC/USD oracle",
                     "basket_complete": True,
                     "expected_outcome_count": 3,
                 },
@@ -9371,7 +9371,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
                 "best_ask": 0.30,
                 "depth_notional": 3.3,
                 "public_source_provenance": "polymarket_gamma_event",
-                "rules_source": "official",
+                "rules_source": "Chainlink BTC/USD oracle",
                 "basket_complete": True,
                 "expected_outcome_count": 3,
             },
@@ -9385,7 +9385,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
                 "best_ask": 0.33,
                 "depth_notional": 3.96,
                 "public_source_provenance": "polymarket_gamma_event",
-                "rules_source": "official",
+                "rules_source": "Chainlink BTC/USD oracle",
                 "basket_complete": True,
                 "expected_outcome_count": 3,
             },
@@ -9399,7 +9399,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
                 "best_ask": 0.31,
                 "depth_notional": 4.03,
                 "public_source_provenance": "polymarket_gamma_event",
-                "rules_source": "official",
+                "rules_source": "Chainlink BTC/USD oracle",
                 "basket_complete": True,
                 "expected_outcome_count": 3,
             },
@@ -9422,7 +9422,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
     assert row["paper_execution_authorized"] is False
     assert row["live_execution_authorized"] is False
     assert artifact["edge_proof_state"]["status"] == "positive_edge_candidates_need_risk_fill_proof"
-    assert "resolution_risk" in artifact["edge_proof_state"]["required_proof_terms"]
+    assert artifact["edge_proof_state"]["required_proof_terms"] == ["manipulation_risk", "fill_replay"]
     assert artifact["falsified_no_edge_state"]["no_edge_count"] == 0
 
 

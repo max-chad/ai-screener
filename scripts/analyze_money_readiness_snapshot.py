@@ -3970,7 +3970,7 @@ def _alpha_map_edge_proof_frontier_candidates(edge_proof_state: Mapping[str, Any
 
 
 def _constraint_graph_frontier_next_action(primary_blocker: str) -> str:
-    if primary_blocker == "missing_rules_provenance":
+    if primary_blocker in {"missing_rules_provenance", "generic_rules_provenance"}:
         return "repair_resolution_rules_source_provenance_for_constraint_graph"
     if primary_blocker == "constraint_not_exact":
         return "repair_constraint_exactness_metadata_or_drop_family"
@@ -4170,10 +4170,13 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
 ) -> dict[str, Any]:
     graph_blocker_counts = _int_count_dict(polymarket_constraint_graph, "blocker_counts")
     missing_count = int(graph_blocker_counts.get("missing_rules_provenance", 0))
+    generic_count = int(graph_blocker_counts.get("generic_rules_provenance", 0))
+    provenance_blocked_count = missing_count + generic_count
     raw_blocked_rows = polymarket_constraint_graph.get("blocked_rows", [])
     blocked_rows = _safe_constraint_graph_blocked_rows(raw_blocked_rows)
+    provenance_blockers = {"missing_rules_provenance", "generic_rules_provenance"}
     missing_blocked_rows = [
-        row for row in blocked_rows if "missing_rules_provenance" in _string_list(row.get("blockers", []))
+        row for row in blocked_rows if provenance_blockers.intersection(_string_list(row.get("blockers", [])))
     ]
     grouped_missing_blocked_rows: dict[tuple[str, str], dict[str, Any]] = {}
     for row in missing_blocked_rows:
@@ -4318,8 +4321,8 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
         )
 
     bounded_limit = max(0, int(limit))
-    if missing_count <= 0:
-        status = "not_applicable_no_missing_rules_provenance"
+    if provenance_blocked_count <= 0:
+        status = "not_applicable_no_resolution_source_provenance_blocker"
         required_next_action = "continue_constraint_graph_exactness_or_alpha_generation"
     elif not source_rows:
         status = "blocked_constraint_graph_source_rows_missing"
@@ -4350,6 +4353,8 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
         "required_next_action": required_next_action,
         "source_schema": polymarket_constraint_graph_source_rows.get("schema"),
         "missing_rules_provenance_blocked_count": missing_count,
+        "generic_rules_provenance_blocked_count": generic_count,
+        "resolution_source_provenance_blocked_count": provenance_blocked_count,
         "constraint_graph_blocker_counts": graph_blocker_counts,
         "source_artifact_row_count": _as_int(polymarket_constraint_graph_source_rows, "source_row_count"),
         "source_artifact_rules_source_status_counts": _int_count_dict(

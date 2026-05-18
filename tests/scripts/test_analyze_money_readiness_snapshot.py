@@ -4259,7 +4259,7 @@ def test_constraint_graph_resolution_source_repair_package_groups_duplicate_bloc
     package = module._build_constraint_graph_resolution_source_provenance_repair_package(
         polymarket_constraint_graph={
             "blocked_count": 2,
-            "blocker_counts": {"missing_rules_provenance": 2},
+            "blocker_counts": {"generic_rules_provenance": 1, "missing_rules_provenance": 1},
             "blocked_rows": [
                 {
                     "event_id": "ev-dup",
@@ -4271,12 +4271,12 @@ def test_constraint_graph_resolution_source_repair_package_groups_duplicate_bloc
                     "event_id": "ev-dup",
                     "relation_group": "same-market",
                     "constraint_type": "binary_complement_underround",
-                    "blockers": ["missing_rules_provenance"],
+                    "blockers": ["generic_rules_provenance"],
                 },
             ],
         },
         polymarket_constraint_graph_source_rows={
-            "source_row_count": 1,
+            "source_row_count": 2,
             "rows": [
                 {
                     "event_id": "ev-dup",
@@ -4285,14 +4285,30 @@ def test_constraint_graph_resolution_source_repair_package_groups_duplicate_bloc
                     "outcome_id": "yes",
                     "rules_source_status": "missing_named_resolution_source",
                     "rules_text_available": True,
-                }
+                },
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "market_id": "m-dup",
+                    "outcome_id": "no",
+                    "rules_source": "official source",
+                    "rules_source_status": "generic_resolution_source",
+                    "rules_text_available": True,
+                },
             ],
         },
     )
 
     assert package["repair_row_count"] == 1
-    assert package["repair_status_counts"] == {"falsify_or_drop_missing_named_resolution_source_rows": 1}
-    assert package["repair_rows"][0]["source_row_count"] == 1
+    assert package["generic_rules_provenance_blocked_count"] == 1
+    assert package["resolution_source_provenance_blocked_count"] == 2
+    assert package["repair_status_counts"] == {
+        "falsify_or_drop_generic_resolution_source_rows": 1,
+        "falsify_or_drop_missing_named_resolution_source_rows": 1,
+    }
+    row = package["repair_rows"][0]
+    assert row["source_row_count"] == 2
+    assert row["blockers"] == ["missing_rules_provenance", "generic_rules_provenance"]
 
 
 
@@ -4301,7 +4317,7 @@ def test_constraint_graph_resolution_source_repair_package_materializes_named_so
     package = module._build_constraint_graph_resolution_source_provenance_repair_package(
         polymarket_constraint_graph={
             "blocked_count": 3,
-            "blocker_counts": {"missing_rules_provenance": 3},
+            "blocker_counts": {"generic_rules_provenance": 1, "missing_rules_provenance": 2},
             "blocked_rows": [
                 {
                     "event_id": "ev-good",
@@ -4315,7 +4331,7 @@ def test_constraint_graph_resolution_source_repair_package_materializes_named_so
                     "event_id": "ev-generic",
                     "relation_group": "eth-up-down",
                     "constraint_type": "binary_complement_underround",
-                    "blockers": ["missing_rules_provenance"],
+                    "blockers": ["generic_rules_provenance"],
                 },
                 {
                     "event_id": "ev-hostile",

@@ -669,8 +669,11 @@ def _row_blockers(rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
             blockers.append("missing_candidate_identity")
         if not _text(row.get("public_source_provenance")):
             blockers.append("missing_public_source_provenance")
-        if not _text(row.get("rules_source")):
+        rules_source = _text(row.get("rules_source"))
+        if not rules_source:
             blockers.append("missing_rules_provenance")
+        elif _generic_resolution_source(rules_source):
+            blockers.append("generic_rules_provenance")
         if _positive(row.get("depth_notional")) is None:
             blockers.append("thin_book_or_exit_liquidity_risk")
     seen: set[str] = set()
