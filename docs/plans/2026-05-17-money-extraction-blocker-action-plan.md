@@ -121,10 +121,15 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Current observed result:**
 
-- `missing_rules_provenance_blocked_count=28`
-- `repair_row_count=28`
-- `repair_status_counts={"blocked_missing_named_resolution_source": 56}`
+- `schema_version=constraint_graph_resolution_source_provenance_repair_package_v2`
+- `missing_rules_provenance_blocked_count=28` in the graph artifact; current grouped source repair frontier is `repair_row_count=23` / `source_row_count=48`.
+- `materialization_status_counts={"missing_named_resolution_source": 48}`
+- `materialized_named_source_group_count=0`
+- `falsification_required_group_count=23`
+- `repair_status_counts={"falsify_or_drop_missing_named_resolution_source_rows": 48}`
 - paper/live/funding/runtime remain false.
+
+**Follow-up implemented:** The package now recomputes source materialization from accepted fields (`resolution_source`, `resolutionSource`, `rules_source`) instead of trusting advisory `rules_source_status`. It classifies each blocked group as either ready for graph rebuild after named source materialization or needing falsification/drop because the source is missing/generic. `rules_text`, question/title text, and `public_source_provenance` remain explicitly non-admissible.
 
 **Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
 

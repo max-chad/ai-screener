@@ -4103,6 +4103,39 @@ def _safe_constraint_graph_no_edge_rows(raw_rows: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _generic_constraint_graph_resolution_source(source: str) -> bool:
+    normalized = " ".join(source.casefold().replace("_", " ").replace("-", " ").split())
+    generic_values = {
+        "public",
+        "public reporting",
+        "public api",
+        "official",
+        "official source",
+        "credible reporting",
+        "polymarket gamma market rules",
+        "polymarket gamma placeholder",
+        "polymarket placeholder",
+    }
+    return normalized in generic_values
+
+
+def _constraint_graph_resolution_source_value(row: Mapping[str, Any]) -> str:
+    for key in ("resolution_source", "resolutionSource", "rules_source"):
+        value = _strict_text(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _constraint_graph_resolution_source_materialization_status(row: Mapping[str, Any]) -> str:
+    source = _constraint_graph_resolution_source_value(row)
+    if not source:
+        return "missing_named_resolution_source"
+    if _generic_constraint_graph_resolution_source(source):
+        return "generic_resolution_source"
+    return "named_resolution_source"
+
+
 def _constraint_graph_source_row_repair_status(status_counts: Mapping[str, Any]) -> str:
     if _as_int(status_counts, "missing_named_resolution_source") > 0:
         return "blocked_missing_named_resolution_source"
@@ -4117,6 +4150,14 @@ def _source_row_status_counts(rows: list[Mapping[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in rows:
         status = _strict_text(row.get("rules_source_status")) or "missing_named_resolution_source"
+        counts[status] = counts.get(status, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _source_row_materialization_status_counts(rows: list[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        status = _constraint_graph_resolution_source_materialization_status(row)
         counts[status] = counts.get(status, 0) + 1
     return dict(sorted(counts.items()))
 
@@ -4165,15 +4206,60 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
 
     repair_rows: list[dict[str, Any]] = []
     repair_status_counts: dict[str, int] = {}
+    materialization_status_counts: dict[str, int] = {}
+    materialized_named_source_group_count = 0
+    falsification_required_group_count = 0
+    materialized_source_row_count = 0
+    falsified_source_row_count = 0
     for blocked in grouped_missing_blocked_rows.values():
         event_id = _strict_text(blocked.get("event_id"))
         relation_group = _strict_text(blocked.get("relation_group")) or event_id
         matching_sources = source_rows_by_identity.get((event_id, relation_group), [])
         status_counts = _source_row_status_counts(matching_sources)
-        repair_status = _constraint_graph_source_row_repair_status(status_counts)
-        if status_counts:
-            for source_status, source_count in status_counts.items():
-                source_repair_status = _constraint_graph_source_row_repair_status({source_status: source_count})
+        materialization_counts = _source_row_materialization_status_counts(matching_sources)
+        named_sources = list(
+            dict.fromkeys(
+                _constraint_graph_resolution_source_value(source)
+                for source in matching_sources
+                if _constraint_graph_resolution_source_materialization_status(source) == "named_resolution_source"
+            )
+        )
+        falsification_reasons = [
+            status
+            for status in ("missing_named_resolution_source", "generic_resolution_source")
+            if materialization_counts.get(status, 0) > 0
+        ]
+        if matching_sources and not falsification_reasons and materialization_counts.get("named_resolution_source", 0) == len(
+            matching_sources
+        ):
+            repair_status = "ready_for_constraint_graph_rebuild_after_named_resolution_source_materialization"
+            row_next_action = "rebuild_constraint_graph_with_materialized_named_resolution_sources"
+            materialized_named_source_group_count += 1
+        elif "missing_named_resolution_source" in falsification_reasons:
+            repair_status = "falsify_or_drop_missing_named_resolution_source_rows"
+            row_next_action = "falsify_or_drop_constraint_graph_rows_without_named_resolution_source"
+            falsification_required_group_count += 1
+        elif "generic_resolution_source" in falsification_reasons:
+            repair_status = "falsify_or_drop_generic_resolution_source_rows"
+            row_next_action = "falsify_or_drop_constraint_graph_rows_with_generic_resolution_source"
+            falsification_required_group_count += 1
+        else:
+            repair_status = _constraint_graph_source_row_repair_status(status_counts)
+            row_next_action = "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
+            falsification_required_group_count += 1
+        for source_status, source_count in materialization_counts.items():
+            materialization_status_counts[source_status] = materialization_status_counts.get(source_status, 0) + source_count
+            if source_status == "named_resolution_source":
+                materialized_source_row_count += source_count
+            else:
+                falsified_source_row_count += source_count
+        if materialization_counts:
+            for source_status, source_count in materialization_counts.items():
+                source_repair_status = {
+                    "named_resolution_source": "ready_for_constraint_graph_rebuild_after_named_resolution_source_materialization",
+                    "missing_named_resolution_source": "falsify_or_drop_missing_named_resolution_source_rows",
+                    "generic_resolution_source": "falsify_or_drop_generic_resolution_source_rows",
+                }.get(source_status, repair_status)
                 repair_status_counts[source_repair_status] = repair_status_counts.get(source_repair_status, 0) + source_count
         else:
             repair_status_counts[repair_status] = repair_status_counts.get(repair_status, 0) + 1
@@ -4186,6 +4272,7 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
         )
         source_samples: list[dict[str, Any]] = []
         for source in matching_sources[:3]:
+            materialized_source = _constraint_graph_resolution_source_value(source)
             source_samples.append(
                 {
                     "market_id": _strict_text(source.get("market_id")),
@@ -4193,6 +4280,8 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
                     "outcome_label": _strict_text(source.get("outcome_label")),
                     "rules_source_status": _strict_text(source.get("rules_source_status"))
                     or "missing_named_resolution_source",
+                    "materialization_status": _constraint_graph_resolution_source_materialization_status(source),
+                    "materialized_resolution_source": materialized_source,
                     "rules_source": _strict_text(source.get("rules_source")),
                     "rules_text_available": source.get("rules_text_available") is True,
                     "rules_text_excerpt": _strict_text(source.get("rules_text_excerpt")),
@@ -4208,9 +4297,12 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
                 "constraint_type": _strict_text(blocked.get("constraint_type")),
                 "blockers": _string_list(blocked.get("blockers", [])),
                 "repair_status": repair_status,
-                "required_next_action": "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows",
+                "required_next_action": row_next_action,
                 "source_row_count": len(matching_sources),
                 "source_row_status_counts": status_counts,
+                "materialization_status_counts": materialization_counts,
+                "materialized_named_resolution_source_names": named_sources,
+                "falsification_reasons": falsification_reasons,
                 "rules_text_available_count": sum(1 for row in matching_sources if row.get("rules_text_available") is True),
                 "rules_text_is_admissible_proof": False,
                 "public_source_provenance_values": public_values[:5],
@@ -4232,13 +4324,19 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
     elif not source_rows:
         status = "blocked_constraint_graph_source_rows_missing"
         required_next_action = "materialize_constraint_graph_source_rows_before_resolution_source_repair"
+    elif repair_rows and materialized_named_source_group_count == len(repair_rows):
+        status = "ready_to_rebuild_constraint_graph_after_resolution_source_repair"
+        required_next_action = "rebuild_constraint_graph_with_materialized_named_resolution_sources"
+    elif materialized_named_source_group_count > 0:
+        status = "partial_named_resolution_source_materialization_requires_falsification"
+        required_next_action = "materialize_remaining_named_resolution_sources_or_falsify_unrepairable_constraint_graph_rows"
     else:
         status = "blocked_pending_named_resolution_source_provenance_repair"
         required_next_action = "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
 
     return {
-        "version": 1,
-        "schema_version": "constraint_graph_resolution_source_provenance_repair_package_v1",
+        "version": 2,
+        "schema_version": "constraint_graph_resolution_source_provenance_repair_package_v2",
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "runtime_policy_eligible": False,
@@ -4260,6 +4358,11 @@ def _build_constraint_graph_resolution_source_provenance_repair_package(
         ),
         "repair_row_count": len(repair_rows),
         "repair_status_counts": dict(sorted(repair_status_counts.items())),
+        "materialization_status_counts": dict(sorted(materialization_status_counts.items())),
+        "materialized_named_source_group_count": materialized_named_source_group_count,
+        "falsification_required_group_count": falsification_required_group_count,
+        "materialized_source_row_count": materialized_source_row_count,
+        "falsified_source_row_count": falsified_source_row_count,
         "repair_rows": repair_rows[:bounded_limit],
         "pass_condition": "all blocked constraint graph source rows have named non-generic resolution_source evidence and still show positive after-cost constraint edge",
         "kill_condition": "named-source repair is unavailable or repaired rows fail exactness/after-cost/freshness/fill proof",

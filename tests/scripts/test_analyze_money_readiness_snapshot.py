@@ -4228,14 +4228,14 @@ def test_constraint_graph_resolution_source_repair_package_sanitizes_and_require
         },
     )
 
-    assert package["schema_version"] == "constraint_graph_resolution_source_provenance_repair_package_v1"
+    assert package["schema_version"] == "constraint_graph_resolution_source_provenance_repair_package_v2"
     assert package["status"] == "blocked_pending_named_resolution_source_provenance_repair"
     assert package["required_next_action"] == "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
     assert package["missing_rules_provenance_blocked_count"] == 2
     assert package["repair_row_count"] == 1
     assert package["repair_status_counts"] == {
-        "blocked_generic_resolution_source": 1,
-        "blocked_missing_named_resolution_source": 1,
+        "falsify_or_drop_generic_resolution_source_rows": 1,
+        "falsify_or_drop_missing_named_resolution_source_rows": 1,
     }
     row = package["repair_rows"][0]
     assert row["event_id"] == "ev-1"
@@ -4291,8 +4291,107 @@ def test_constraint_graph_resolution_source_repair_package_groups_duplicate_bloc
     )
 
     assert package["repair_row_count"] == 1
-    assert package["repair_status_counts"] == {"blocked_missing_named_resolution_source": 1}
+    assert package["repair_status_counts"] == {"falsify_or_drop_missing_named_resolution_source_rows": 1}
     assert package["repair_rows"][0]["source_row_count"] == 1
+
+
+
+def test_constraint_graph_resolution_source_repair_package_materializes_named_sources_or_falsifies_rows() -> None:
+    module = _load_module()
+    package = module._build_constraint_graph_resolution_source_provenance_repair_package(
+        polymarket_constraint_graph={
+            "blocked_count": 3,
+            "blocker_counts": {"missing_rules_provenance": 3},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-good",
+                    "relation_group": "btc-up-down",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "event_id": "ev-generic",
+                    "relation_group": "eth-up-down",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                },
+                {
+                    "event_id": "ev-hostile",
+                    "relation_group": "sol-up-down",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                },
+            ],
+        },
+        polymarket_constraint_graph_source_rows={
+            "source_row_count": 3,
+            "rows": [
+                {
+                    "event_id": "ev-good",
+                    "relation_group": "btc-up-down",
+                    "market_id": "m-good",
+                    "outcome_id": "yes",
+                    "resolution_source": "Chainlink BTC/USD oracle",
+                    "rules_source_status": "missing_named_resolution_source",
+                    "rules_text_available": True,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "event_id": "ev-generic",
+                    "relation_group": "eth-up-down",
+                    "market_id": "m-generic",
+                    "outcome_id": "yes",
+                    "rules_source": "official source",
+                    "rules_source_status": "generic_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Resolves according to the Chainlink ETH/USD feed.",
+                },
+                {
+                    "event_id": "ev-hostile",
+                    "relation_group": "sol-up-down",
+                    "market_id": "m-hostile",
+                    "outcome_id": "yes",
+                    "rules_source": "",
+                    "rules_source_status": "named_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Official Binance API source named only in prose.",
+                },
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "constraint_graph_resolution_source_provenance_repair_package_v2"
+    assert package["status"] == "partial_named_resolution_source_materialization_requires_falsification"
+    assert package["required_next_action"] == "materialize_remaining_named_resolution_sources_or_falsify_unrepairable_constraint_graph_rows"
+    assert package["materialized_named_source_group_count"] == 1
+    assert package["falsification_required_group_count"] == 2
+    assert package["materialized_source_row_count"] == 1
+    assert package["falsified_source_row_count"] == 2
+    assert package["materialization_status_counts"] == {
+        "generic_resolution_source": 1,
+        "missing_named_resolution_source": 1,
+        "named_resolution_source": 1,
+    }
+    assert package["repair_status_counts"] == {
+        "falsify_or_drop_generic_resolution_source_rows": 1,
+        "falsify_or_drop_missing_named_resolution_source_rows": 1,
+        "ready_for_constraint_graph_rebuild_after_named_resolution_source_materialization": 1,
+    }
+    rows = {row["event_id"]: row for row in package["repair_rows"]}
+    assert rows["ev-good"]["repair_status"] == "ready_for_constraint_graph_rebuild_after_named_resolution_source_materialization"
+    assert rows["ev-good"]["required_next_action"] == "rebuild_constraint_graph_with_materialized_named_resolution_sources"
+    assert rows["ev-good"]["materialized_named_resolution_source_names"] == ["Chainlink BTC/USD oracle"]
+    assert rows["ev-good"]["paper_execution_authorized"] is False
+    assert rows["ev-good"]["live_execution_authorized"] is False
+    assert rows["ev-generic"]["repair_status"] == "falsify_or_drop_generic_resolution_source_rows"
+    assert rows["ev-generic"]["falsification_reasons"] == ["generic_resolution_source"]
+    assert rows["ev-generic"]["rules_text_is_admissible_proof"] is False
+    assert rows["ev-hostile"]["repair_status"] == "falsify_or_drop_missing_named_resolution_source_rows"
+    assert rows["ev-hostile"]["falsification_reasons"] == ["missing_named_resolution_source"]
+    assert rows["ev-hostile"]["materialized_named_resolution_source_names"] == []
 
 
 
