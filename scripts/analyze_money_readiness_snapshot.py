@@ -6606,6 +6606,164 @@ def _build_money_extraction_blocker_plan(
     }
 
 
+def _int_count_dict(payload: Mapping[str, Any], key: str) -> dict[str, int]:
+    raw = _as_dict(payload, key)
+    counts = {
+        str(raw_key): int(raw_value)
+        for raw_key, raw_value in raw.items()
+        if isinstance(raw_value, int | float) and not isinstance(raw_value, bool) and int(raw_value) > 0
+    }
+    return dict(sorted(counts.items()))
+
+
+def _build_existential_monetization_status(
+    *,
+    money_extraction_blocker_plan: Mapping[str, Any],
+    effective_paper_pnl_lcb_review_package: Mapping[str, Any],
+    kill_or_alternate_family_discovery_decision_package: Mapping[str, Any],
+    bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any],
+    polymarket_constraint_graph: Mapping[str, Any],
+    prediction_market_alpha_map: Mapping[str, Any],
+    same_venue_reprobe_repair_queue: Mapping[str, Any],
+) -> dict[str, Any]:
+    paper_lcb_passed = effective_paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True
+    positive_alpha_candidates = _as_int(prediction_market_alpha_map, "positive_edge_candidate_count")
+    paper_review_candidates = _as_int(prediction_market_alpha_map, "paper_review_candidate_count")
+    current_direction_killed = (
+        kill_or_alternate_family_discovery_decision_package.get("current_direction_kill_recommended") is True
+    )
+    alpha_generation_status = str(bounded_prediction_market_alpha_map_generation_package.get("status") or "")
+    graph_blocker_counts = _int_count_dict(polymarket_constraint_graph, "blocker_counts")
+    primary_graph_blocker = ""
+    if graph_blocker_counts:
+        primary_graph_blocker = max(graph_blocker_counts.items(), key=lambda item: (item[1], str(item[0])))[0]
+    if not primary_graph_blocker and _as_int(polymarket_constraint_graph, "blocked_count") > 0:
+        frontier = _constraint_graph_repair_frontier(polymarket_constraint_graph, limit=1)
+        primary_graph_blocker = str(frontier[0].get("primary_blocker") or "") if frontier else "unknown"
+
+    if paper_review_candidates > 0 and paper_lcb_passed:
+        verdict = "READY_FOR_PAPER_REVIEW"
+        monetizable_alpha_status = "paper_review_evidence_exists_not_live_ready"
+        current_direction_decision = "route_candidates_to_separate_paper_review_authorization_boundary"
+        required_next_action = "review_paper_candidates_without_live_or_funding_authorization"
+        required_artifact = "paper_review_candidate_evidence_package"
+    elif positive_alpha_candidates > 0:
+        verdict = "CONTINUE_BOUNDED"
+        monetizable_alpha_status = "candidate_edge_unproven_until_risk_fill_freshness_and_paper_lcb"
+        current_direction_decision = "continue_bounded_proof_terms_only"
+        required_next_action = "prove_positive_alpha_candidates_risk_freshness_fill_and_paper_lcb"
+        required_artifact = "alpha_map_positive_edge_proof_disproof_package"
+    elif alpha_generation_status == "blocked_constraint_graph_rows_need_repair" or _as_int(polymarket_constraint_graph, "blocked_count") > 0:
+        verdict = "PAUSE_AND_PROVE"
+        monetizable_alpha_status = "unproven"
+        current_direction_decision = (
+            "quarantine_current_losing_direction_and_continue_bounded_alternate_family_proof"
+            if current_direction_killed
+            else "pause_until_constraint_graph_proven_or_falsified"
+        )
+        required_next_action = _constraint_graph_frontier_next_action(primary_graph_blocker)
+        if primary_graph_blocker == "missing_rules_provenance":
+            required_artifact = "constraint_graph_resolution_source_provenance_repair_package"
+        elif primary_graph_blocker == "constraint_not_exact":
+            required_artifact = "constraint_graph_exactness_repair_or_falsification_package"
+        else:
+            required_artifact = "constraint_graph_proof_disproof_package"
+    elif current_direction_killed:
+        verdict = "PAUSE_AND_PROVE"
+        monetizable_alpha_status = "unproven"
+        current_direction_decision = "current_direction_killed_redirect_to_bounded_alternate_family_discovery"
+        required_next_action = "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+        required_artifact = "bounded_alternate_family_discovery_experiment_package"
+    else:
+        verdict = "PAUSE_AND_PROVE"
+        monetizable_alpha_status = "unproven"
+        current_direction_decision = "continue_only_with_named_proof_disproof_artifact"
+        required_next_action = str(
+            money_extraction_blocker_plan.get("required_next_action")
+            or "name_next_falsifiable_alpha_proof_disproof_artifact"
+        )
+        required_artifact = "next_alpha_proof_disproof_package"
+
+    lcb = _snapshot_finite_float(effective_paper_pnl_lcb_review_package.get("lower_confidence_bound"))
+    mean_pnl = _snapshot_finite_float(effective_paper_pnl_lcb_review_package.get("mean_paper_pnl"))
+    median_pnl = _snapshot_finite_float(effective_paper_pnl_lcb_review_package.get("median_paper_pnl"))
+    blocked_graph_rows = _as_int(polymarket_constraint_graph, "blocked_count")
+    frontier_rows = _constraint_graph_repair_frontier(polymarket_constraint_graph, limit=3)
+    return {
+        "version": 1,
+        "schema_version": "existential_monetization_status_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "readiness_signal_is_authorization": False,
+        "capital_or_live_ready": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "verdict": verdict,
+        "monetizable_alpha_status": monetizable_alpha_status,
+        "current_direction_decision": current_direction_decision,
+        "current_direction_kill_recommended": current_direction_killed,
+        "required_next_action": required_next_action,
+        "required_proof_disproof_artifact": required_artifact,
+        "one_sentence_rationale": (
+            "Engineering evidence chain is strong enough to reject weak hypotheses, but monetizable alpha remains unproven."
+        ),
+        "paper_lcb_evidence": {
+            "pnl_lcb_passed": paper_lcb_passed,
+            "paper_pnl_sample_count": _as_int(effective_paper_pnl_lcb_review_package, "paper_pnl_sample_count"),
+            "mean_paper_pnl": mean_pnl,
+            "median_paper_pnl": median_pnl,
+            "lower_confidence_bound": lcb,
+            "blockers": _string_list(effective_paper_pnl_lcb_review_package.get("blockers", [])),
+        },
+        "proof_frontier": {
+            "alpha_map_generation_status": alpha_generation_status,
+            "alpha_map_source_row_count": _as_int(
+                bounded_prediction_market_alpha_map_generation_package,
+                "source_row_count",
+            ),
+            "alpha_map_usable_source_candidate_row_count": _as_int(
+                bounded_prediction_market_alpha_map_generation_package,
+                "usable_source_candidate_row_count",
+            ),
+            "alpha_map_candidate_shortfall": _as_int(
+                bounded_prediction_market_alpha_map_generation_package,
+                "candidate_shortfall_after_generation",
+            ),
+            "blocked_constraint_graph_row_count": blocked_graph_rows,
+            "constraint_graph_blocker_counts": graph_blocker_counts,
+            "frontier_rows": frontier_rows,
+            "prediction_market_alpha_candidate_count": _as_int(prediction_market_alpha_map, "candidate_count"),
+            "prediction_market_positive_edge_candidate_count": positive_alpha_candidates,
+            "prediction_market_paper_review_candidate_count": paper_review_candidates,
+            "same_venue_reprobe_candidate_count": _as_int(same_venue_reprobe_repair_queue, "candidate_count"),
+            "same_venue_reprobe_fair_value_available_count": _as_int(
+                same_venue_reprobe_repair_queue,
+                "fair_value_available_count",
+            ),
+            "same_venue_reprobe_positive_after_cost_edge_count": _as_int(
+                same_venue_reprobe_repair_queue,
+                "positive_after_cost_edge_count",
+            ),
+            "same_venue_reprobe_repair_bucket_counts": _int_count_dict(
+                same_venue_reprobe_repair_queue,
+                "repair_bucket_counts",
+            ),
+        },
+        "forbidden_actions_until_proof_exists": [
+            "live_submit_cancel_replace",
+            "signer_or_private_key_changes",
+            "capital_or_funding_load",
+            "runtime_policy_eligibility",
+            "paper_execution_authorization_without_separate_explicit_approval",
+        ],
+    }
+
+
 def _build_plan_compliance(
     *,
     strict_fv_gate: Mapping[str, Any],
@@ -7587,6 +7745,19 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         tiny_live_prep_manifest_package=tiny_live_prep_manifest_package,
         capital_prefunding_readiness_package=capital_prefunding_readiness_package,
     )
+    existential_monetization_status = _build_existential_monetization_status(
+        money_extraction_blocker_plan=money_extraction_blocker_plan,
+        effective_paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
+        kill_or_alternate_family_discovery_decision_package=(
+            kill_or_alternate_family_discovery_decision_package
+        ),
+        bounded_prediction_market_alpha_map_generation_package=(
+            bounded_prediction_market_alpha_map_generation_package
+        ),
+        polymarket_constraint_graph=polymarket_constraint_graph,
+        prediction_market_alpha_map=prediction_market_alpha_map,
+        same_venue_reprobe_repair_queue=same_venue_reprobe_repair_queue,
+    )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
@@ -7698,6 +7869,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "funding_approval_boundary_package": funding_approval_boundary_package,
         "live_submit_approval_boundary_package": live_submit_approval_boundary_package,
         "money_extraction_blocker_plan": money_extraction_blocker_plan,
+        "existential_monetization_status": existential_monetization_status,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,

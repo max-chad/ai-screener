@@ -46,6 +46,57 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
   - `paper_execution_authorized=false`
   - `live_execution_authorized=false`
 
+## Existential monetization status — 2026-05-18
+
+**Verdict:** `PAUSE_AND_PROVE`, not live/paper authorization.
+
+**Blunt status:** the engineering evidence chain is now strong enough to reject weak hypotheses, but monetizable alpha remains unproven. Current paper evidence is negative; continuing the same candidate direction without a new proof/disproof artifact would be self-deception.
+
+**Current direction decision:** quarantine the losing paper-PnL direction and continue only bounded alternate-family proof. The next useful work is not more paper sampling of the same direction; it is proving or falsifying the prediction-market constraint-graph / alternate-family frontier.
+
+**Current proof frontier:**
+
+- Paper LCB remains negative across cumulative fresh samples: `mean=-0.03977888`, `median=-0.02313725`, `LCB=-0.06584117`.
+- `prediction_market_alpha_map` has no materialized positive/paper-review candidates in the latest snapshot.
+- Constraint graph has blocked rows that may hide edge, but they are not admissible yet because proof terms are missing:
+  - primary blocker: `missing_rules_provenance` / missing named resolution source;
+  - secondary blocker: `constraint_not_exact`;
+  - rules prose remains diagnostic only and must not clear provenance.
+- Same-venue reprobe has fresh candidates but still lacks strict FV / requested-notional / positive after-cost evidence.
+
+**Next implementation lane:** add a top-level `existential_monetization_status` summary to the money-readiness snapshot. It must encode the operator answer directly:
+
+- `verdict`: `PAUSE_AND_PROVE` / `CONTINUE_BOUNDED` / `READY_FOR_PAPER_REVIEW` / `READY_FOR_LIVE_REVIEW` / `KILL`;
+- current direction decision: quarantine losing direction vs continue bounded proof;
+- required proof/disproof artifact: first `constraint_graph_resolution_source_provenance_repair_package` when `missing_rules_provenance` dominates;
+- proof frontier counts and sanitized rows;
+- all paper/live/funding/runtime flags forced false.
+
+### Premortem
+
+**Frame:** 6 months from now this plan failed.
+
+**Most likely failure:** we kept adding diagnostics and repair queues, but never exposed a single top-level existential verdict, so future sessions continued polishing losing families instead of proving/falsifying the current frontier.
+
+**Most dangerous failure:** a positive-looking constraint or alpha-map row accidentally became interpreted as permission to paper/live trade because engineering health, candidate counts, or source presence got confused with edge evidence.
+
+**Hidden assumption:** blocked constraint-graph rows contain recoverable edge. The plan must allow the opposite outcome: after named-source/exactness/freshness/fill repair, the lane may still be `KILL` / no edge.
+
+**Plan changes from premortem:**
+
+- Add a machine-readable existential status block separate from `money_extraction_blocker_plan`.
+- Treat constraint-graph repair as a proof/disproof artifact, not as paper readiness.
+- Force authorization flags false even under hostile source payloads.
+- Preserve `KILL` / falsification as a valid successful outcome.
+
+**Pre-execution checklist:**
+
+- [x] RED test: negative Paper PnL + killed current direction + blocked constraint graph yields `PAUSE_AND_PROVE`.
+- [x] RED test includes hostile true authorization fields and expects forced false output.
+- [x] GREEN: build `existential_monetization_status` from existing snapshot packages.
+- [x] Targeted tests and full gates pass.
+- [x] Bounded diff-only review checks no readiness/authorization overclaim.
+
 ---
 
 ## Ordered blocker burndown

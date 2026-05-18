@@ -4084,6 +4084,96 @@ def test_money_extraction_plan_routes_completed_recalibration_results_before_man
     assert plan["runtime_policy_changed"] is False
 
 
+def test_existential_monetization_status_pauses_and_proves_constraint_graph_frontier() -> None:
+    module = _load_module()
+    status = module._build_existential_monetization_status(
+        money_extraction_blocker_plan={
+            "required_next_action": "repair_constraint_graph_source_row_metadata_or_expand_family_offline",
+            "primary_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "ready_to_load_funds": True,
+            "ready_for_live_submit": True,
+        },
+        effective_paper_pnl_lcb_review_package={
+            "paper_pnl_sample_count": 10,
+            "mean_paper_pnl": -0.03977888,
+            "median_paper_pnl": -0.02313725,
+            "lower_confidence_bound": -0.06584117,
+            "pnl_lcb_passed": False,
+            "blockers": ["paper_pnl_lcb_persistent_negative_across_fresh_samples"],
+        },
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "current_direction_kill_recommended": True,
+            "residual_repair_continuation_allowed": True,
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_constraint_graph_rows_need_repair",
+            "required_next_action": "repair_constraint_graph_source_row_metadata_or_expand_family_offline",
+            "source_row_count": 120,
+            "usable_source_candidate_row_count": 0,
+            "candidate_shortfall_after_generation": 5,
+        },
+        polymarket_constraint_graph={
+            "blocked_count": 32,
+            "blocker_counts": {"missing_rules_provenance": 24, "constraint_not_exact": 8},
+            "blocked_rows": [
+                {
+                    "event_id": "100260",
+                    "relation_group": "who-will-petr-yan-fight-next-before-2027",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "rules_source_status_counts": {"missing_named_resolution_source": 2},
+                    "rules_text_available_count": 2,
+                    "source_row_count": 2,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        prediction_market_alpha_map={
+            "candidate_count": 0,
+            "positive_edge_candidate_count": 0,
+            "paper_review_candidate_count": 0,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        same_venue_reprobe_repair_queue={
+            "candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_requested_notional": 10, "missing_strict_fv_linkage": 10},
+        },
+    )
+
+    assert status["verdict"] == "PAUSE_AND_PROVE"
+    assert status["monetizable_alpha_status"] == "unproven"
+    assert status["current_direction_decision"] == "quarantine_current_losing_direction_and_continue_bounded_alternate_family_proof"
+    assert status["required_next_action"] == "repair_resolution_rules_source_provenance_for_constraint_graph"
+    assert status["required_proof_disproof_artifact"] == "constraint_graph_resolution_source_provenance_repair_package"
+    assert status["proof_frontier"]["blocked_constraint_graph_row_count"] == 32
+    assert status["proof_frontier"]["constraint_graph_blocker_counts"] == {
+        "constraint_not_exact": 8,
+        "missing_rules_provenance": 24,
+    }
+    assert status["proof_frontier"]["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert status["proof_frontier"]["frontier_rows"][0]["live_execution_authorized"] is False
+    assert status["paper_execution_authorized"] is False
+    assert status["live_execution_authorized"] is False
+    assert status["ready_to_load_funds"] is False
+    assert status["ready_for_live_submit"] is False
+    assert status["runtime_policy_eligible"] is False
+    assert status["forbidden_actions_until_proof_exists"] == [
+        "live_submit_cancel_replace",
+        "signer_or_private_key_changes",
+        "capital_or_funding_load",
+        "runtime_policy_eligibility",
+        "paper_execution_authorization_without_separate_explicit_approval",
+    ]
+
+
+
 def test_non_quarantined_residual_gap_repair_package_maps_gap_actions_fail_closed() -> None:
     module = _load_module()
     package = module._build_non_quarantined_recalibration_residual_gap_repair_package(
