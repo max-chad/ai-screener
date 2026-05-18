@@ -3259,6 +3259,81 @@ def test_same_venue_strict_repair_falsifies_survivor_family_without_accepted_str
 
 
 
+def test_same_venue_strict_repair_separates_linkable_and_unlinked_survivor_families() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "artifact_present": True,
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 2},
+            "surviving_spread_repair_bucket_counts": {"missing_strict_fv_linkage": 2},
+            "candidate_pool_after_spread_filter_count": 2,
+            "repair_rows": [
+                {
+                    "candidate_key": "linkable-tight",
+                    "family": "orderbook_imbalance_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "sell",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 20.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "unlinked-tight",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m2",
+                    "token_id": "t2",
+                    "trade_side": "buy",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 25.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        forecast_scorecard_repair={
+            "strict_fv_calibration_review": {
+                "shadow_acceptance_frontier_rows": [
+                    {"family": "orderbook_imbalance_reversion", "segment": "obi@1"}
+                ]
+            }
+        },
+        limit=5,
+    )
+
+    assert package["status"] == "blocked_mixed_strict_fv_linkable_and_unlinked_survivor_families"
+    assert (
+        package["required_next_action"]
+        == "materialize_available_strict_fv_links_and_kill_unlinked_same_venue_families_offline"
+    )
+    assert package["strict_fv_linkage_decision"] == "partial_linkage_available_with_unlinked_family_kill"
+    assert package["strict_fv_linkage_linkable_candidate_count"] == 1
+    assert package["strict_fv_linkage_unlinked_candidate_count"] == 1
+    assert package["strict_fv_linkage_linkable_families"] == ["orderbook_imbalance_reversion"]
+    assert package["strict_fv_linkage_missing_families"] == ["spread_dislocation_mean_reversion"]
+    assert package["rows"][0]["strict_fv_linkage_status"] == "ready_for_strict_fv_link_materialization"
+    assert package["rows"][1]["strict_fv_linkage_status"] == "blocked_no_accepted_strict_fv_linkage"
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][1]["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
 def test_same_venue_strict_repair_does_not_falsify_when_linkage_rows_are_sample_limited() -> None:
     module = _load_module()
 

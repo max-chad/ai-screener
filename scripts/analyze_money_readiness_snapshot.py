@@ -1980,6 +1980,9 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
                 family = _strict_text(raw.get("family"))
                 if family:
                     strict_fv_available_families.add(family)
+    strict_fv_linkable_families = [
+        family for family in strict_fv_linkage_families if family in strict_fv_available_families
+    ]
     strict_fv_missing_families = [
         family for family in strict_fv_linkage_families if family not in strict_fv_available_families
     ]
@@ -1996,6 +1999,35 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         and strict_fv_missing_families
         and len(strict_fv_missing_families) == len(strict_fv_linkage_families)
     )
+    strict_fv_linkage_mixed = bool(
+        isinstance(forecast_scorecard_repair, Mapping)
+        and strict_fv_linkage_rows
+        and strict_fv_linkage_full_row_coverage
+        and strict_fv_missing_families
+        and strict_fv_linkable_families
+    )
+    strict_fv_linkable_candidate_count = sum(
+        1
+        for row in strict_fv_linkage_rows
+        if _strict_text(row.get("family")) in strict_fv_linkable_families
+    )
+    strict_fv_unlinked_candidate_count = sum(
+        1
+        for row in strict_fv_linkage_rows
+        if _strict_text(row.get("family")) in strict_fv_missing_families
+    )
+    for row in rows:
+        if (
+            row.get("candidate_pool_survives_spread_filter") is True
+            and "missing_strict_fv_linkage" in row.get("repair_buckets", [])
+        ):
+            family = _strict_text(row.get("family"))
+            if family in strict_fv_linkable_families:
+                row["strict_fv_linkage_status"] = "ready_for_strict_fv_link_materialization"
+            elif family in strict_fv_missing_families:
+                row["strict_fv_linkage_status"] = "blocked_no_accepted_strict_fv_linkage"
+            else:
+                row["strict_fv_linkage_status"] = "linkage_repair_pending_or_not_evaluated"
 
     if not selected_by_alpha_frontier:
         status = "blocked_same_venue_reprobe_repair_not_selected_by_alpha_frontier"
@@ -2016,6 +2048,10 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
     elif strict_fv_linkage_exhausted:
         status = "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
         required_next_action = "kill_same_venue_strict_fv_unlinked_family_or_expand_next_alpha_family_offline"
+        spread_viability_decision = "repair_surviving_spread_candidates"
+    elif strict_fv_linkage_mixed:
+        status = "blocked_mixed_strict_fv_linkable_and_unlinked_survivor_families"
+        required_next_action = "materialize_available_strict_fv_links_and_kill_unlinked_same_venue_families_offline"
         spread_viability_decision = "repair_surviving_spread_candidates"
     elif repair_track_counts:
         status = "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
@@ -2056,14 +2092,19 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         "strict_fv_linkage_decision": (
             "kill_unlinked_family_or_expand_next_alpha_family"
             if strict_fv_linkage_exhausted
+            else "partial_linkage_available_with_unlinked_family_kill"
+            if strict_fv_linkage_mixed
             else "linkage_repair_pending_or_not_evaluated"
         ),
         "strict_fv_linkage_candidate_count": len(strict_fv_linkage_rows),
+        "strict_fv_linkage_linkable_candidate_count": strict_fv_linkable_candidate_count,
+        "strict_fv_linkage_unlinked_candidate_count": strict_fv_unlinked_candidate_count,
         "strict_fv_linkage_expected_candidate_count": strict_fv_linkage_expected_count,
         "strict_fv_linkage_repair_rows_sampled": strict_fv_repair_rows_sampled,
         "strict_fv_linkage_full_row_coverage": strict_fv_linkage_full_row_coverage,
         "strict_fv_linkage_missing_family_count": len(strict_fv_missing_families),
         "strict_fv_linkage_missing_families": strict_fv_missing_families,
+        "strict_fv_linkage_linkable_families": strict_fv_linkable_families,
         "strict_fv_linkage_available_families": sorted(strict_fv_available_families),
         "spread_reprobe_already_fresh": spread_reprobe_already_fresh,
         "spread_survivor_shortfall": spread_survivor_shortfall,
