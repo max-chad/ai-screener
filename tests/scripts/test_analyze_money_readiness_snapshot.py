@@ -2049,7 +2049,10 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert queue["advisory_only"] is True
     assert queue["paper_execution_authorized"] is False
     assert queue["live_execution_authorized"] is False
-    assert queue["repair_bucket_counts"] == {"missing_requested_notional": 2, "missing_strict_fv_linkage": 2}
+    assert queue["repair_bucket_counts"] == {"missing_requested_notional": 1, "missing_strict_fv_linkage": 2}
+    assert queue["repair_rows"][0]["requested_notional"] == 1.0
+    assert queue["repair_rows"][0]["requested_notional_materialized_from"] == "top_of_book_capacity_notional"
+    assert queue["repair_rows"][0]["requested_notional_materialization_advisory_only"] is True
     repair = summary["forecast_scorecard_repair"]
     assert repair["artifact_available"] is True
     assert repair["repair_experiment_recommended"] is True
@@ -3108,7 +3111,81 @@ def test_same_venue_strict_repair_uses_full_reprobe_counts_not_limited_rows() ->
     assert package["live_execution_authorized"] is False
 
 
-def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_bundles_parallel_repairs_fail_closed() -> None:
+def test_same_venue_reprobe_repair_queue_materializes_bounded_advisory_requested_notional_from_top_of_book() -> None:
+    module = _load_module()
+
+    queue = module._build_same_venue_reprobe_repair_queue(
+        {
+            "artifact_present": True,
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "rows": [
+                {
+                    "candidate_key": "tight-top-book",
+                    "family": "spread_dislocation_mean_reversion",
+                    "top_of_book_capacity_notional": 250.0,
+                    "fill_realism_blockers": ["missing_requested_notional"],
+                    "fair_value_probability_available": False,
+                    "spread_bps": 25.0,
+                    "max_spread_bps": 500.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "zero-top-book",
+                    "family": "spread_dislocation_mean_reversion",
+                    "top_of_book_capacity_notional": 0.0,
+                    "fill_realism_blockers": ["missing_requested_notional"],
+                    "fair_value_probability_available": False,
+                    "spread_bps": 30.0,
+                    "max_spread_bps": 500.0,
+                },
+            ],
+        },
+        limit=2,
+    )
+
+    assert queue["repair_bucket_counts"] == {
+        "missing_requested_notional": 1,
+        "missing_strict_fv_linkage": 2,
+    }
+    assert queue["surviving_spread_repair_bucket_counts"] == {
+        "missing_requested_notional": 1,
+        "missing_strict_fv_linkage": 2,
+    }
+    repaired = queue["repair_rows"][0]
+    assert repaired["candidate_key"] == "tight-top-book"
+    assert repaired["repair_buckets"] == ["missing_strict_fv_linkage"]
+    assert repaired["requested_notional"] == 1.0
+    assert repaired["requested_notional_materialized_from"] == "top_of_book_capacity_notional"
+    assert repaired["requested_notional_materialization_advisory_only"] is True
+    assert repaired["paper_execution_authorized"] is False
+    assert repaired["live_execution_authorized"] is False
+    assert repaired["runtime_policy_eligible"] is False
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            **queue,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 1},
+            "surviving_spread_repair_bucket_counts": {"missing_strict_fv_linkage": 1},
+            "repair_rows": [queue["repair_rows"][0]],
+            "candidate_count": 1,
+            "fresh_quote_candidate_count": 1,
+            "candidate_pool_after_spread_filter_count": 1,
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        limit=2,
+    )
+    assert package["repair_track_counts"] == {"strict_fv_linkage_materialization": 1}
+    assert package["required_next_action"] == "link_accepted_strict_fv_scorecard_segments_for_spread_filtered_same_venue_reprobe"
+    assert package["rows"][0]["row_repair_actions"] == ["link_accepted_strict_fv_scorecard_segment"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_preserves_full_spread_survivor_counts_when_rows_are_limited() -> None:
     module = _load_module()
 
     package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(

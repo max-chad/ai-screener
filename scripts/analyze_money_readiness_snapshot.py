@@ -1642,11 +1642,23 @@ def _reprobe_first_finite(row: Mapping[str, Any], *keys: str) -> float | None:
     return None
 
 
+def _materialized_reprobe_requested_notional(row: Mapping[str, Any]) -> tuple[float | None, str | None]:
+    explicit = _reprobe_first_finite(row, "requested_notional", "notional_usd")
+    if explicit is not None and explicit > 0.0:
+        return explicit, None
+    top_of_book_capacity = _snapshot_finite_float(row.get("top_of_book_capacity_notional"))
+    if top_of_book_capacity is not None and top_of_book_capacity > 0.0:
+        return min(1.0, top_of_book_capacity), "top_of_book_capacity_notional"
+    return explicit, None
+
+
 def _reprobe_row_repair_buckets(row: Mapping[str, Any]) -> list[str]:
     blockers = set(_string_list(row.get("fill_realism_blockers", [])))
     buckets: list[str] = []
-    requested_notional = _reprobe_first_finite(row, "requested_notional", "notional_usd")
-    if requested_notional is None or requested_notional <= 0.0 or "missing_requested_notional" in blockers:
+    requested_notional, requested_notional_source = _materialized_reprobe_requested_notional(row)
+    if requested_notional is None or requested_notional <= 0.0 or (
+        "missing_requested_notional" in blockers and requested_notional_source is None
+    ):
         buckets.append("missing_requested_notional")
 
     fair_value = _snapshot_finite_float(row.get("fair_value_probability"))
@@ -1699,27 +1711,31 @@ def _build_same_venue_reprobe_repair_queue(
                 continue
             for bucket in buckets:
                 counts[bucket] = counts.get(bucket, 0) + 1
-            repair_rows.append(
-                {
-                    "candidate_key": clean.get("candidate_key"),
-                    "family": clean.get("family"),
-                    "market_id": clean.get("market_id"),
-                    "token_id": clean.get("token_id"),
-                    "trade_side": clean.get("trade_side") or clean.get("side"),
-                    "repair_buckets": buckets,
-                    "fair_value_probability_unavailable_reason": clean.get("fair_value_probability_unavailable_reason"),
-                    "fill_realism_blockers": _string_list(clean.get("fill_realism_blockers", [])),
-                    "spread_bps": _snapshot_finite_float(clean.get("spread_bps")),
-                    "requested_notional": _reprobe_first_finite(clean, "requested_notional", "notional_usd"),
-                    "capacity_notional_p10": _snapshot_finite_float(clean.get("capacity_notional_p10")),
-                    "max_safe_order_size": _snapshot_finite_float(clean.get("max_safe_order_size")),
-                    "taker_fee_bps": _snapshot_finite_float(clean.get("taker_fee_bps")),
-                    "slippage_bps": _snapshot_finite_float(clean.get("slippage_bps")),
-                    "net_after_cost_edge_bps": _snapshot_finite_float(clean.get("net_after_cost_edge_bps")),
-                    "paper_execution_authorized": False,
-                    "live_execution_authorized": False,
-                }
-            )
+            requested_notional, requested_notional_source = _materialized_reprobe_requested_notional(clean)
+            repair_row = {
+                "candidate_key": clean.get("candidate_key"),
+                "family": clean.get("family"),
+                "market_id": clean.get("market_id"),
+                "token_id": clean.get("token_id"),
+                "trade_side": clean.get("trade_side") or clean.get("side"),
+                "repair_buckets": buckets,
+                "fair_value_probability_unavailable_reason": clean.get("fair_value_probability_unavailable_reason"),
+                "fill_realism_blockers": _string_list(clean.get("fill_realism_blockers", [])),
+                "spread_bps": _snapshot_finite_float(clean.get("spread_bps")),
+                "requested_notional": requested_notional,
+                "capacity_notional_p10": _snapshot_finite_float(clean.get("capacity_notional_p10")),
+                "max_safe_order_size": _snapshot_finite_float(clean.get("max_safe_order_size")),
+                "taker_fee_bps": _snapshot_finite_float(clean.get("taker_fee_bps")),
+                "slippage_bps": _snapshot_finite_float(clean.get("slippage_bps")),
+                "net_after_cost_edge_bps": _snapshot_finite_float(clean.get("net_after_cost_edge_bps")),
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+            if requested_notional_source:
+                repair_row["requested_notional_materialized_from"] = requested_notional_source
+                repair_row["requested_notional_materialization_advisory_only"] = True
+            repair_rows.append(repair_row)
 
     priority = [
         "missing_requested_notional",
@@ -1817,7 +1833,8 @@ def _same_venue_reprobe_strict_repair_row(row: Mapping[str, Any]) -> dict[str, A
     buckets = _string_list(row.get("repair_buckets", []))
     spread_bps = _snapshot_finite_float(row.get("spread_bps"))
     survives_spread = "wide_spread" not in buckets
-    return {
+    requested_notional = _snapshot_finite_float(row.get("requested_notional"))
+    clean = {
         "candidate_key": _strict_text(row.get("candidate_key")),
         "family": _strict_text(row.get("family")),
         "market_id": _strict_text(row.get("market_id")),
@@ -1825,13 +1842,18 @@ def _same_venue_reprobe_strict_repair_row(row: Mapping[str, Any]) -> dict[str, A
         "trade_side": _strict_text(row.get("trade_side")),
         "repair_buckets": buckets,
         "row_repair_actions": _same_venue_reprobe_strict_repair_actions(buckets),
-        "requested_notional": _snapshot_finite_float(row.get("requested_notional")),
+        "requested_notional": requested_notional,
         "spread_bps": spread_bps,
         "candidate_pool_survives_spread_filter": survives_spread,
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
         "runtime_policy_eligible": False,
     }
+    source = _strict_text(row.get("requested_notional_materialized_from"))
+    if source:
+        clean["requested_notional_materialized_from"] = source
+        clean["requested_notional_materialization_advisory_only"] = True
+    return clean
 
 
 def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
@@ -1943,7 +1965,10 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         spread_viability_decision = "rerun_fresh_spread_reprobe_before_family_kill"
     elif repair_track_counts:
         status = "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
-        required_next_action = "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+        if repair_track_counts.get("requested_notional_materialization", 0) > 0:
+            required_next_action = "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+        else:
+            required_next_action = "link_accepted_strict_fv_scorecard_segments_for_spread_filtered_same_venue_reprobe"
         spread_viability_decision = "repair_surviving_spread_candidates"
     else:
         status = "ready_for_same_venue_after_cost_edge_revalidation"
