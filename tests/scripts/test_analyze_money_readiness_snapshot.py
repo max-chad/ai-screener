@@ -4710,6 +4710,74 @@ def test_alpha_map_generation_package_routes_materialized_constraint_graph_candi
     assert "prediction_market_alpha_map_artifact_missing" in package["blockers"]
 
 
+def test_alpha_map_generation_package_surfaces_blocked_constraint_graph_repair_frontier() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 102,
+            "candidate_count": 0,
+            "no_edge_count": 0,
+            "blocked_count": 2,
+            "blocker_counts": {"missing_rules_provenance": 2, "constraint_not_exact": 1},
+            "blocked_rows": [
+                {
+                    "event_id": "event-a",
+                    "relation_group": "btc-thresholds",
+                    "constraint_type": "threshold_monotonicity_violation",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "event_id": "event-b",
+                    "relation_group": "basket-a",
+                    "constraint_type": "multi_outcome_underround",
+                    "blockers": ["constraint_not_exact", "missing_rules_provenance"],
+                },
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_constraint_graph_rows_need_repair"
+    assert package["required_next_action"] == "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
+    assert package["constraint_graph_blocker_counts"] == {"missing_rules_provenance": 2, "constraint_not_exact": 1}
+    assert package["constraint_graph_repair_frontier"] == [
+        {
+            "event_id": "event-a",
+            "relation_group": "btc-thresholds",
+            "constraint_type": "threshold_monotonicity_violation",
+            "blockers": ["missing_rules_provenance"],
+            "primary_blocker": "missing_rules_provenance",
+            "required_next_action": "repair_resolution_rules_source_provenance_for_constraint_graph",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        {
+            "event_id": "event-b",
+            "relation_group": "basket-a",
+            "constraint_type": "multi_outcome_underround",
+            "blockers": ["constraint_not_exact", "missing_rules_provenance"],
+            "primary_blocker": "constraint_not_exact",
+            "required_next_action": "repair_constraint_exactness_metadata_or_drop_family",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+    ]
+    assert "constraint_graph_blocked_candidates" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
 def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk_fill_proof() -> None:
     module = _load_module()
 
@@ -4835,6 +4903,26 @@ def test_build_summary_routes_materialized_constraint_graph_to_alpha_map_artifac
                 "no_edge_count": 3,
                 "blocked_count": 1,
                 "blocker_counts": {"constraint_not_exact": 1},
+                "blocked_rows": [
+                    {
+                        "event_id": "event-a",
+                        "relation_group": "basket-a",
+                        "constraint_type": "multi_outcome_underround",
+                        "blockers": ["constraint_not_exact"],
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+                "no_edge_rows": [
+                    {
+                        "event_id": "event-b",
+                        "relation_group": "basket-b",
+                        "constraint_type": "multi_outcome_underround",
+                        "reason": "true_no_constraint_violation_after_costs",
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
             }
         )
     )
@@ -4849,6 +4937,11 @@ def test_build_summary_routes_materialized_constraint_graph_to_alpha_map_artifac
     assert package["required_next_action"] == "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
     assert package["constraint_graph_candidate_count"] == 2
     assert package["source_row_count"] == 9
+    graph = summary["polymarket_constraint_graph"]
+    assert graph["blocked_rows"][0]["paper_execution_authorized"] is False
+    assert graph["blocked_rows"][0]["live_execution_authorized"] is False
+    assert graph["no_edge_rows"][0]["paper_execution_authorized"] is False
+    assert graph["no_edge_rows"][0]["live_execution_authorized"] is False
 
 
 def test_money_extraction_plan_routes_alpha_map_generation_package_over_alternate_discovery_package() -> None:

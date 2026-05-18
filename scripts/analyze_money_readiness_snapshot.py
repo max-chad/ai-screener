@@ -3942,8 +3942,9 @@ def _alpha_map_edge_proof_frontier_candidates(edge_proof_state: Mapping[str, Any
     if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
         return []
     rows: list[dict[str, Any]] = []
+    capped_limit = max(0, min(int(limit), 3))
     for raw in raw_rows:
-        if len(rows) >= max(0, min(int(limit), 3)):
+        if len(rows) >= capped_limit:
             break
         if not isinstance(raw, Mapping):
             continue
@@ -3961,6 +3962,112 @@ def _alpha_map_edge_proof_frontier_candidates(edge_proof_state: Mapping[str, Any
                 "blockers": blockers,
                 "required_proof_terms": proof_terms,
                 "primary_next_proof_term": _strict_text(raw.get("primary_next_proof_term")),
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    return rows
+
+
+def _constraint_graph_frontier_next_action(primary_blocker: str) -> str:
+    if primary_blocker == "missing_rules_provenance":
+        return "repair_resolution_rules_source_provenance_for_constraint_graph"
+    if primary_blocker == "constraint_not_exact":
+        return "repair_constraint_exactness_metadata_or_drop_family"
+    if primary_blocker == "side_polarity_unknown":
+        return "repair_constraint_side_polarity_metadata_or_drop_family"
+    if primary_blocker == "missing_executable_price":
+        return "repair_executable_quote_evidence_for_constraint_graph"
+    if primary_blocker == "thin_book_or_exit_liquidity_risk":
+        return "repair_depth_exit_liquidity_evidence_for_constraint_graph"
+    if primary_blocker == "true_no_constraint_violation_after_costs":
+        return "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    return "inspect_constraint_graph_blocker_before_alpha_map_generation"
+
+
+def _constraint_graph_repair_frontier(graph: Mapping[str, Any], *, limit: int = 3) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    capped_limit = max(0, min(int(limit), 3))
+    raw_blocked = graph.get("blocked_rows", [])
+    if isinstance(raw_blocked, Sequence) and not isinstance(raw_blocked, (str, bytes, bytearray)):
+        for raw in raw_blocked:
+            if len(rows) >= capped_limit:
+                return rows
+            if not isinstance(raw, Mapping):
+                continue
+            blockers = [str(blocker) for blocker in raw.get("blockers", []) if isinstance(blocker, str) and blocker.strip()]
+            primary = blockers[0] if blockers else _strict_text(raw.get("blocker")) or "unknown"
+            rows.append(
+                {
+                    "event_id": _strict_text(raw.get("event_id")),
+                    "relation_group": _strict_text(raw.get("relation_group")),
+                    "constraint_type": _strict_text(raw.get("constraint_type")),
+                    "blockers": blockers or [primary],
+                    "primary_blocker": primary,
+                    "required_next_action": _constraint_graph_frontier_next_action(primary),
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
+    raw_no_edge = graph.get("no_edge_rows", [])
+    if isinstance(raw_no_edge, Sequence) and not isinstance(raw_no_edge, (str, bytes, bytearray)):
+        for raw in raw_no_edge:
+            if len(rows) >= capped_limit:
+                return rows
+            if not isinstance(raw, Mapping):
+                continue
+            reason = _strict_text(raw.get("reason")) or "true_no_constraint_violation_after_costs"
+            rows.append(
+                {
+                    "event_id": _strict_text(raw.get("event_id")),
+                    "relation_group": _strict_text(raw.get("relation_group")),
+                    "constraint_type": _strict_text(raw.get("constraint_type")),
+                    "blockers": [reason],
+                    "primary_blocker": reason,
+                    "required_next_action": _constraint_graph_frontier_next_action(reason),
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
+    return rows
+
+
+def _safe_constraint_graph_blocked_rows(raw_rows: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        blockers = [str(blocker) for blocker in raw.get("blockers", []) if isinstance(blocker, str) and blocker.strip()]
+        primary = blockers[0] if blockers else _strict_text(raw.get("blocker")) or "unknown"
+        rows.append(
+            {
+                "event_id": _strict_text(raw.get("event_id")),
+                "relation_group": _strict_text(raw.get("relation_group")),
+                "constraint_type": _strict_text(raw.get("constraint_type")),
+                "blocker": primary,
+                "blockers": blockers or [primary],
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    return rows
+
+
+def _safe_constraint_graph_no_edge_rows(raw_rows: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        rows.append(
+            {
+                "event_id": _strict_text(raw.get("event_id")),
+                "relation_group": _strict_text(raw.get("relation_group")),
+                "constraint_type": _strict_text(raw.get("constraint_type")),
+                "reason": _strict_text(raw.get("reason")) or "true_no_constraint_violation_after_costs",
                 "paper_execution_authorized": False,
                 "live_execution_authorized": False,
             }
@@ -3988,6 +4095,8 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     graph_candidate_count = _as_int(graph, "candidate_count")
     graph_no_edge_count = _as_int(graph, "no_edge_count")
     graph_blocked_count = _as_int(graph, "blocked_count")
+    graph_blocker_counts = _as_dict(graph, "blocker_counts")
+    graph_repair_frontier = _constraint_graph_repair_frontier(graph)
     graph_source_row_count = _as_int(graph, "source_row_count")
     graph_source_present = (
         graph.get("artifact_present") is True
@@ -4023,7 +4132,9 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         blockers.append("alpha_source_artifacts_missing")
     if graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
         blockers.append("constraint_graph_no_edge_candidates")
-    if source_artifact_count > 0 and usable_source_rows <= 0 and not graph_no_edge_count:
+    if graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0:
+        blockers.append("constraint_graph_blocked_candidates")
+    if source_artifact_count > 0 and usable_source_rows <= 0 and not graph_no_edge_count and not graph_blocked_count:
         blockers.append("no_usable_alpha_source_rows")
     if _as_int(broad_same_venue_reprobe, "candidate_count") <= 0:
         blockers.append("same_venue_reprobe_candidate_context_missing")
@@ -4045,6 +4156,9 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     elif graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
         status = "blocked_constraint_graph_no_edge_candidates"
         required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0:
+        status = "blocked_constraint_graph_rows_need_repair"
+        required_next_action = "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
     elif source_artifact_count <= 0:
         status = "blocked_no_alpha_source_artifacts"
         required_next_action = "collect_bounded_alpha_source_artifacts_offline"
@@ -4077,6 +4191,8 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "constraint_graph_candidate_count": graph_candidate_count,
         "constraint_graph_no_edge_count": graph_no_edge_count,
         "constraint_graph_blocked_count": graph_blocked_count,
+        "constraint_graph_blocker_counts": graph_blocker_counts,
+        "constraint_graph_repair_frontier": graph_repair_frontier,
         "paper_candidate_pool_additions_ready_count": ready_count,
         "alpha_map_positive_edge_candidate_count": positive_edge_count,
         "alpha_map_edge_proof_status": alpha_edge_proof_status,
@@ -7218,6 +7334,8 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "no_edge_count": _as_int(polymarket_constraint_graph_payload, "no_edge_count"),
         "blocked_count": _as_int(polymarket_constraint_graph_payload, "blocked_count"),
         "blocker_counts": _as_dict(polymarket_constraint_graph_payload, "blocker_counts"),
+        "blocked_rows": _safe_constraint_graph_blocked_rows(polymarket_constraint_graph_payload.get("blocked_rows", [])),
+        "no_edge_rows": _safe_constraint_graph_no_edge_rows(polymarket_constraint_graph_payload.get("no_edge_rows", [])),
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
