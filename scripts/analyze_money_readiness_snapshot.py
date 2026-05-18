@@ -4696,6 +4696,167 @@ def _build_prediction_market_alpha_family_expansion_package(
     }
 
 
+def _cross_venue_alpha_frontier_rows(
+    cross_venue_outcome_arbitrage: Mapping[str, Any], *, limit: int = 3
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    capped_limit = max(0, min(int(limit), 3))
+    raw_rows = cross_venue_outcome_arbitrage.get("rows", [])
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        return rows
+    for raw in raw_rows:
+        if len(rows) >= capped_limit:
+            break
+        if not isinstance(raw, Mapping):
+            continue
+        left_raw = raw.get("left")
+        right_raw = raw.get("right")
+        left: Mapping[str, Any] = left_raw if isinstance(left_raw, Mapping) else {}
+        right: Mapping[str, Any] = right_raw if isinstance(right_raw, Mapping) else {}
+        reasons = [
+            str(reason)
+            for reason in raw.get("equivalence_reasons", [])
+            if isinstance(reason, str) and reason.strip()
+        ]
+        blocked_reason = _strict_text(raw.get("blocked_reason")) or (reasons[0] if reasons else "unknown")
+        rows.append(
+            {
+                "blocked_reason": blocked_reason,
+                "equivalence_reasons": reasons or [blocked_reason],
+                "left_market_id": _strict_text(left.get("venue_market_id")),
+                "left_token_id": _strict_text(left.get("venue_token_id")) or _strict_text(left.get("asset_id")),
+                "left_side": _strict_text(left.get("side")),
+                "left_underlying": _strict_text(left.get("underlying")),
+                "left_expiry_ts_utc": left.get("expiry_ts_utc"),
+                "left_target_price": left.get("target_price"),
+                "left_settlement_source": _strict_text(left.get("settlement_source")),
+                "right_market_id": _strict_text(right.get("venue_market_id")),
+                "right_token_id": _strict_text(right.get("venue_token_id")) or _strict_text(right.get("asset_id")),
+                "right_side": _strict_text(right.get("side")),
+                "right_underlying": _strict_text(right.get("underlying")),
+                "right_expiry_ts_utc": right.get("expiry_ts_utc"),
+                "right_target_price": right.get("target_price"),
+                "right_settlement_source": _strict_text(right.get("settlement_source")),
+                "required_next_action": "repair_or_falsify_cross_venue_contract_identity_terms_for_pair",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+    return rows
+
+
+def _build_cross_venue_alpha_family_repair_package(
+    *,
+    prediction_market_alpha_family_expansion_package: Mapping[str, Any],
+    cross_venue_outcome_arbitrage: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    hyperliquid_probability: Mapping[str, Any],
+) -> dict[str, Any]:
+    selected = (
+        prediction_market_alpha_family_expansion_package.get("required_next_action")
+        == "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline"
+        or prediction_market_alpha_family_expansion_package.get("status")
+        == "blocked_pending_cross_venue_identity_repair_or_falsification"
+    )
+    base: dict[str, Any] = {
+        "version": 1,
+        "schema_version": "cross_venue_alpha_family_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+    }
+    if not selected:
+        return base | {
+            "status": "blocked_cross_venue_repair_not_selected",
+            "required_next_action": "finish_selected_alpha_family_lane_before_cross_venue_repair",
+            "primary_blocker": "cross_venue_repair_not_selected",
+            "source_pair_count": 0,
+            "candidate_pair_count": 0,
+            "contract_identity_blocker_count": 0,
+            "side_polarity_blocker_count": 0,
+            "fee_provenance_blocked_count": 0,
+            "hyperliquid_probability_blocked_count": 0,
+            "sample_limited_counts": False,
+            "frontier_rows": [],
+        }
+
+    non_exact_counts = _int_count_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts")
+    coverage_counts = _int_count_dict(cross_venue_ev, "coverage_reason_counts")
+    identity_keys = ("missing_underlying", "missing_expiry", "missing_target_price", "missing_settlement_source")
+    contract_identity_blocker_count = sum(non_exact_counts.get(key, 0) for key in identity_keys)
+    side_polarity_blocker_count = (
+        non_exact_counts.get("side_polarity_unknown", 0)
+        + non_exact_counts.get("side_polarity_mismatch", 0)
+        + coverage_counts.get("side_polarity_unknown", 0)
+        + coverage_counts.get("side_polarity_mismatch", 0)
+    )
+    fee_provenance_blocked_count = max(
+        _as_int(cross_venue_outcome_arbitrage, "fee_provenance_blocked_count"),
+        _as_int(cross_venue_ev, "fee_provenance_blocked_count"),
+    )
+    probability_unavailable_counts = _int_count_dict(hyperliquid_probability, "unavailable_reason_counts")
+    hyperliquid_probability_blocked_count = max(
+        _as_int(hyperliquid_probability, "available_count"),
+        max(probability_unavailable_counts.values(), default=0),
+    )
+    exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
+    ev_available_count = _as_int(cross_venue_ev, "ev_available_count")
+    positive_after_cost_count = _as_int(cross_venue_ev, "positive_after_cost_count")
+
+    if contract_identity_blocker_count > 0 or exact_pair_count <= 0:
+        status = "blocked_contract_identity_repair_before_fee_ev_revalidation"
+        primary_blocker = "missing_contract_identity_terms"
+        required_next_action = "repair_or_falsify_polymarket_contract_identity_terms_before_cross_venue_fee_ev_revalidation"
+    elif side_polarity_blocker_count > 0:
+        status = "blocked_side_polarity_repair_before_fee_ev_revalidation"
+        primary_blocker = "side_polarity_mismatch_or_unknown"
+        required_next_action = "repair_or_falsify_cross_venue_side_polarity_before_fee_ev_revalidation"
+    elif fee_provenance_blocked_count > 0:
+        status = "blocked_fee_provenance_repair_before_cross_venue_ev"
+        primary_blocker = "fee_provenance_missing"
+        required_next_action = "repair_cross_venue_fee_provenance_before_ev_revalidation"
+    elif ev_available_count <= 0 or positive_after_cost_count <= 0:
+        status = "blocked_cross_venue_ev_revalidation_or_falsification"
+        primary_blocker = "cross_venue_after_cost_ev_missing"
+        required_next_action = "revalidate_or_falsify_cross_venue_after_cost_ev_offline"
+    else:
+        status = "blocked_hyperliquid_probability_provenance_before_alpha_map_materialization"
+        primary_blocker = "hyperliquid_probability_provenance_missing"
+        required_next_action = "repair_hyperliquid_probability_input_provenance_offline"
+
+    return base | {
+        "status": status,
+        "required_next_action": required_next_action,
+        "primary_blocker": primary_blocker,
+        "candidate_pair_count": _as_int(cross_venue_outcome_arbitrage, "candidate_pair_count"),
+        "source_pair_count": _as_int(cross_venue_ev, "source_pair_count") or _as_int(cross_venue_outcome_arbitrage, "row_count"),
+        "exact_pair_count": exact_pair_count,
+        "source_exact_pair_count": _as_int(cross_venue_ev, "source_exact_pair_count"),
+        "ev_available_count": ev_available_count,
+        "positive_after_cost_count": positive_after_cost_count,
+        "contract_identity_blocker_count": contract_identity_blocker_count,
+        "side_polarity_blocker_count": side_polarity_blocker_count,
+        "fee_provenance_blocked_count": fee_provenance_blocked_count,
+        "hyperliquid_probability_blocked_count": hyperliquid_probability_blocked_count,
+        "non_exact_reason_counts": non_exact_counts,
+        "coverage_reason_counts": coverage_counts,
+        "prefilter_blocker_counts": _int_count_dict(cross_venue_outcome_arbitrage, "prefilter_blocker_counts"),
+        "fee_state_counts": _int_count_dict(cross_venue_ev, "fee_state_counts")
+        or _int_count_dict(cross_venue_outcome_arbitrage, "fee_state_counts"),
+        "hyperliquid_probability_unavailable_reason_counts": probability_unavailable_counts,
+        "runtime_policy_probability_bridge_enabled": False,
+        "sample_limited_counts": False,
+        "frontier_rows": _cross_venue_alpha_frontier_rows(cross_venue_outcome_arbitrage),
+    }
+
+
 def _constraint_graph_frontier_next_action(primary_blocker: str) -> str:
     if primary_blocker in {"missing_rules_provenance", "generic_rules_provenance"}:
         return "repair_resolution_rules_source_provenance_for_constraint_graph"
@@ -7245,6 +7406,7 @@ def _build_money_extraction_blocker_plan(
     bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any] | None = None,
     same_venue_reprobe_strict_fv_notional_spread_repair_package: Mapping[str, Any] | None = None,
     constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
+    prediction_market_alpha_family_expansion_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -7332,6 +7494,13 @@ def _build_money_extraction_blocker_plan(
     alpha_map_generation_action = str(alpha_map_generation.get("required_next_action") or "")
     alpha_map_generation_active = bool(alpha_map_generation.get("status"))
     alpha_map_generation_status = str(alpha_map_generation.get("status") or "")
+    alpha_family_expansion = (
+        prediction_market_alpha_family_expansion_package
+        if isinstance(prediction_market_alpha_family_expansion_package, Mapping)
+        else {}
+    )
+    alpha_family_expansion_action = str(alpha_family_expansion.get("required_next_action") or "")
+    alpha_family_expansion_active = bool(alpha_family_expansion.get("status"))
     same_venue_strict_repair = (
         same_venue_reprobe_strict_fv_notional_spread_repair_package
         if isinstance(same_venue_reprobe_strict_fv_notional_spread_repair_package, Mapping)
@@ -7340,9 +7509,13 @@ def _build_money_extraction_blocker_plan(
     same_venue_strict_repair_action = str(same_venue_strict_repair.get("required_next_action") or "")
     same_venue_strict_repair_active = bool(same_venue_strict_repair.get("status"))
     same_venue_strict_repair_falsified = (
-        same_venue_strict_repair.get("status") == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
-        and same_venue_strict_repair.get("spread_viability_decision")
-        == "kill_same_venue_family_or_expand_next_alpha_family"
+        (
+            same_venue_strict_repair.get("status") == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
+            and same_venue_strict_repair.get("spread_viability_decision")
+            == "kill_same_venue_family_or_expand_next_alpha_family"
+        )
+        or same_venue_strict_repair.get("status")
+        == "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
     )
     resolution_source_repair = (
         constraint_graph_resolution_source_provenance_repair_package
@@ -7459,6 +7632,15 @@ def _build_money_extraction_blocker_plan(
         and not same_venue_strict_repair_falsified
     ):
         paper_pnl_next_action = same_venue_strict_repair_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and alpha_family_expansion_active
+        and alpha_family_expansion_action
+        and same_venue_strict_repair_falsified
+    ):
+        paper_pnl_next_action = alpha_family_expansion_action
     if (
         not paper_pnl_passed
         and candidate_quality_repair_required
@@ -7780,9 +7962,13 @@ def _build_existential_monetization_status(
     )
     same_venue_strict_repair_active = bool(same_venue_strict_repair.get("status"))
     same_venue_strict_repair_falsified = (
-        same_venue_strict_repair.get("status") == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
-        and same_venue_strict_repair.get("spread_viability_decision")
-        == "kill_same_venue_family_or_expand_next_alpha_family"
+        (
+            same_venue_strict_repair.get("status") == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
+            and same_venue_strict_repair.get("spread_viability_decision")
+            == "kill_same_venue_family_or_expand_next_alpha_family"
+        )
+        or same_venue_strict_repair.get("status")
+        == "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
     )
     resolution_source_repair = (
         constraint_graph_resolution_source_provenance_repair_package
@@ -8929,6 +9115,12 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             hyperliquid_probability=hyperliquid_probability,
         )
     )
+    cross_venue_alpha_family_repair_package = _build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package=prediction_market_alpha_family_expansion_package,
+        cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage | {"rows": outcome.get("rows", [])},
+        cross_venue_ev=cross_venue_ev,
+        hyperliquid_probability=hyperliquid_probability,
+    )
     same_venue_after_repair_revalidation_package = _build_same_venue_after_repair_revalidation_package(
         same_venue_reprobe_strict_fv_notional_spread_repair_package=(
             same_venue_reprobe_strict_fv_notional_spread_repair_package
@@ -8996,6 +9188,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         constraint_graph_resolution_source_provenance_repair_package=(
             constraint_graph_resolution_source_provenance_repair_package
         ),
+        prediction_market_alpha_family_expansion_package=prediction_market_alpha_family_expansion_package,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -9140,6 +9333,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             bounded_prediction_market_alpha_map_generation_package
         ),
         "prediction_market_alpha_family_expansion_package": prediction_market_alpha_family_expansion_package,
+        "cross_venue_alpha_family_repair_package": cross_venue_alpha_family_repair_package,
         "same_venue_reprobe_strict_fv_notional_spread_repair_package": (
             same_venue_reprobe_strict_fv_notional_spread_repair_package
         ),

@@ -61,6 +61,7 @@ def test_money_readiness_snapshot_surfaces_fee_provenance_blockers(tmp_path) -> 
     summary = _load_module().build_summary(tmp_path)
 
     assert summary["cross_venue_outcome_arbitrage"]["fee_provenance_blocked_count"] == 0
+    assert "rows" not in summary["cross_venue_outcome_arbitrage"]
     assert summary["cross_venue_ev"]["fee_provenance_blocked_count"] == 2
     assert summary["cross_venue_ev"]["requires_fee_provenance"] is True
 
@@ -5664,6 +5665,120 @@ def test_prediction_market_alpha_family_expansion_package_routes_cross_venue_ide
     assert package["ready_to_load_funds"] is False
     assert package["runtime_policy_eligible"] is False
     assert package["trading_ready"] is False
+
+
+def test_cross_venue_alpha_family_repair_package_classifies_full_frontier_fail_closed() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 2072,
+            "exact_pair_count": 0,
+            "prefilter_blocker_counts": {"prefilter_expiry_mismatch": 2064},
+            "non_exact_reason_counts": {
+                "missing_expiry": 8,
+                "missing_settlement_source": 8,
+                "missing_target_price": 8,
+                "missing_underlying": 8,
+                "side_polarity_mismatch": 4,
+            },
+            "fee_provenance_blocked_count": 8,
+            "fee_state_counts": {"fallback_fee": 8},
+            "rows": [
+                {
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_expiry"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-1",
+                        "venue_token_id": "tok-1",
+                        "underlying": None,
+                        "expiry_ts_utc": None,
+                        "target_price": None,
+                        "settlement_source": None,
+                        "side": "yes",
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-1",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                        "side": "above",
+                    },
+                },
+                {
+                    "blocked_reason": "side_polarity_mismatch",
+                    "equivalence_reasons": ["side_polarity_mismatch"],
+                    "left": {"venue_market_id": "pm-2", "venue_token_id": "tok-2", "side": "no"},
+                    "right": {"venue_market_id": "hl-2", "venue_token_id": "+700", "side": "above"},
+                },
+            ],
+        },
+        cross_venue_ev={
+            "source_pair_count": 8,
+            "source_exact_pair_count": 0,
+            "ev_available_count": 0,
+            "positive_after_cost_count": 0,
+            "coverage_reason_counts": {"missing_underlying": 8, "side_polarity_mismatch": 8},
+            "fee_provenance_blocked_count": 8,
+            "fee_state_counts": {"fallback_fee": 8},
+        },
+        hyperliquid_probability={
+            "available_count": 0,
+            "probability_provenance_ready_count": 0,
+            "unavailable_reason_counts": {"invalid_spot_price": 2, "invalid_annualized_volatility": 2},
+            "runtime_policy_probability_bridge_enabled": True,
+        },
+    )
+
+    assert package["schema_version"] == "cross_venue_alpha_family_repair_package_v1"
+    assert package["status"] == "blocked_contract_identity_repair_before_fee_ev_revalidation"
+    assert package["required_next_action"] == "repair_or_falsify_polymarket_contract_identity_terms_before_cross_venue_fee_ev_revalidation"
+    assert package["source_pair_count"] == 8
+    assert package["candidate_pair_count"] == 2072
+    assert package["primary_blocker"] == "missing_contract_identity_terms"
+    assert package["contract_identity_blocker_count"] == 32
+    assert package["side_polarity_blocker_count"] == 12
+    assert package["fee_provenance_blocked_count"] == 8
+    assert package["hyperliquid_probability_blocked_count"] == 2
+    assert package["sample_limited_counts"] is False
+    assert package["frontier_rows"][0]["left_market_id"] == "pm-1"
+    assert package["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][0]["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["trading_ready"] is False
+
+
+def test_cross_venue_alpha_family_repair_package_not_selected_before_alpha_expansion() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={"status": "blocked_alpha_family_expansion_not_selected"},
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 1, "exact_pair_count": 1},
+        cross_venue_ev={"ev_available_count": 1, "positive_after_cost_count": 1},
+        hyperliquid_probability={"available_count": 1, "probability_provenance_ready_count": 1},
+    )
+
+    assert package["status"] == "blocked_cross_venue_repair_not_selected"
+    assert package["frontier_rows"] == []
+    assert package["paper_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
 
 
 def test_prediction_market_alpha_family_expansion_package_not_selected_before_current_lanes_are_falsified() -> None:
