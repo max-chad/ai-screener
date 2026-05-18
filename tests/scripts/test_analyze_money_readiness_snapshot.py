@@ -4174,6 +4174,128 @@ def test_existential_monetization_status_pauses_and_proves_constraint_graph_fron
 
 
 
+def test_constraint_graph_resolution_source_repair_package_sanitizes_and_requires_named_source() -> None:
+    module = _load_module()
+    package = module._build_constraint_graph_resolution_source_provenance_repair_package(
+        polymarket_constraint_graph={
+            "blocked_count": 2,
+            "blocker_counts": {"missing_rules_provenance": 2},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-1",
+                    "relation_group": "race-winner",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        polymarket_constraint_graph_source_rows={
+            "source_row_count": 2,
+            "rules_source_status_counts": {"missing_named_resolution_source": 2},
+            "rows": [
+                {
+                    "event_id": "ev-1",
+                    "relation_group": "race-winner",
+                    "market_id": "m-1",
+                    "outcome_id": "yes",
+                    "outcome_label": "Yes",
+                    "rules_source": "",
+                    "rules_source_status": "missing_named_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Rules mention the official source but do not name it.",
+                    "public_source_provenance": "polymarket_gamma_event",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "event_id": "ev-1",
+                    "relation_group": "race-winner",
+                    "market_id": "m-1",
+                    "outcome_id": "no",
+                    "outcome_label": "No",
+                    "rules_source": "official source",
+                    "rules_source_status": "generic_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Question title tries to rescue provenance.",
+                    "public_source_provenance": "polymarket_gamma_event",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "constraint_graph_resolution_source_provenance_repair_package_v1"
+    assert package["status"] == "blocked_pending_named_resolution_source_provenance_repair"
+    assert package["required_next_action"] == "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
+    assert package["missing_rules_provenance_blocked_count"] == 2
+    assert package["repair_row_count"] == 1
+    assert package["repair_status_counts"] == {
+        "blocked_generic_resolution_source": 1,
+        "blocked_missing_named_resolution_source": 1,
+    }
+    row = package["repair_rows"][0]
+    assert row["event_id"] == "ev-1"
+    assert row["relation_group"] == "race-winner"
+    assert row["source_row_status_counts"] == {
+        "generic_resolution_source": 1,
+        "missing_named_resolution_source": 1,
+    }
+    assert row["rules_text_available_count"] == 2
+    assert row["rules_text_is_admissible_proof"] is False
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_constraint_graph_resolution_source_repair_package_groups_duplicate_blocked_identities_once() -> None:
+    module = _load_module()
+    package = module._build_constraint_graph_resolution_source_provenance_repair_package(
+        polymarket_constraint_graph={
+            "blocked_count": 2,
+            "blocker_counts": {"missing_rules_provenance": 2},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                },
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                },
+            ],
+        },
+        polymarket_constraint_graph_source_rows={
+            "source_row_count": 1,
+            "rows": [
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "market_id": "m-dup",
+                    "outcome_id": "yes",
+                    "rules_source_status": "missing_named_resolution_source",
+                    "rules_text_available": True,
+                }
+            ],
+        },
+    )
+
+    assert package["repair_row_count"] == 1
+    assert package["repair_status_counts"] == {"blocked_missing_named_resolution_source": 1}
+    assert package["repair_rows"][0]["source_row_count"] == 1
+
+
+
 def test_non_quarantined_residual_gap_repair_package_maps_gap_actions_fail_closed() -> None:
     module = _load_module()
     package = module._build_non_quarantined_recalibration_residual_gap_repair_package(

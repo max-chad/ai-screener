@@ -97,6 +97,37 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 - [x] Targeted tests and full gates pass.
 - [x] Bounded diff-only review checks no readiness/authorization overclaim.
 
+### Broad follow-up slice — resolution-source proof/disproof package
+
+**Status:** implemented in the current PR as top-level `constraint_graph_resolution_source_provenance_repair_package`.
+
+**Objective:** Turn the existential `PAUSE_AND_PROVE` verdict into a concrete proof/disproof artifact for the dominant constraint-graph blocker, without letting rules prose or hostile source flags become authorization.
+
+**Implemented evidence:**
+
+- Reads the latest `polymarket-constraint-graph-source-rows-cycle-*.json` alongside the graph artifact.
+- Groups blocked `missing_rules_provenance` graph rows by `event_id + relation_group`.
+- Emits a bounded repair package with:
+  - `missing_rules_provenance_blocked_count`;
+  - full source-row `rules_source_status_counts`;
+  - per-frontier `source_row_status_counts`;
+  - `rules_text_available_count` and `rules_text_is_admissible_proof=false`;
+  - accepted source fields: `resolution_source`, `resolutionSource`, `rules_source`;
+  - rejected fields: `rules_text`, `rules`, `question`, `title`, `public_source_provenance`;
+  - sanitized source-row samples with paper/live/runtime flags forced false.
+- Current snapshot route now points directly to:
+  - `required_next_action=materialize_named_resolution_source_for_constraint_graph_or_falsify_rows`;
+  - `required_proof_disproof_artifact=constraint_graph_resolution_source_provenance_repair_package`.
+
+**Current observed result:**
+
+- `missing_rules_provenance_blocked_count=28`
+- `repair_row_count=28`
+- `repair_status_counts={"blocked_missing_named_resolution_source": 56}`
+- paper/live/funding/runtime remain false.
+
+**Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
+
 ---
 
 ## Ordered blocker burndown

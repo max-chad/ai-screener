@@ -4103,6 +4103,171 @@ def _safe_constraint_graph_no_edge_rows(raw_rows: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _constraint_graph_source_row_repair_status(status_counts: Mapping[str, Any]) -> str:
+    if _as_int(status_counts, "missing_named_resolution_source") > 0:
+        return "blocked_missing_named_resolution_source"
+    if _as_int(status_counts, "generic_resolution_source") > 0:
+        return "blocked_generic_resolution_source"
+    if _as_int(status_counts, "named_resolution_source") > 0:
+        return "inspect_inconsistent_named_source_graph_blocker"
+    return "blocked_source_rows_missing"
+
+
+def _source_row_status_counts(rows: list[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        status = _strict_text(row.get("rules_source_status")) or "missing_named_resolution_source"
+        counts[status] = counts.get(status, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _build_constraint_graph_resolution_source_provenance_repair_package(
+    *,
+    polymarket_constraint_graph: Mapping[str, Any],
+    polymarket_constraint_graph_source_rows: Mapping[str, Any],
+    limit: int = 10,
+) -> dict[str, Any]:
+    graph_blocker_counts = _int_count_dict(polymarket_constraint_graph, "blocker_counts")
+    missing_count = int(graph_blocker_counts.get("missing_rules_provenance", 0))
+    raw_blocked_rows = polymarket_constraint_graph.get("blocked_rows", [])
+    blocked_rows = _safe_constraint_graph_blocked_rows(raw_blocked_rows)
+    missing_blocked_rows = [
+        row for row in blocked_rows if "missing_rules_provenance" in _string_list(row.get("blockers", []))
+    ]
+    grouped_missing_blocked_rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in missing_blocked_rows:
+        event_id = _strict_text(row.get("event_id"))
+        relation_group = _strict_text(row.get("relation_group")) or event_id
+        if not event_id or not relation_group:
+            continue
+        identity = (event_id, relation_group)
+        existing = grouped_missing_blocked_rows.get(identity)
+        if existing is None:
+            grouped_missing_blocked_rows[identity] = dict(row)
+            continue
+        existing_blockers = _string_list(existing.get("blockers", []))
+        row_blockers = _string_list(row.get("blockers", []))
+        existing["blockers"] = list(dict.fromkeys(existing_blockers + row_blockers))
+    raw_source_rows = polymarket_constraint_graph_source_rows.get("rows", [])
+    source_rows: list[Mapping[str, Any]] = [
+        row
+        for row in raw_source_rows
+        if isinstance(raw_source_rows, Sequence)
+        and not isinstance(raw_source_rows, (str, bytes, bytearray))
+        and isinstance(row, Mapping)
+    ]
+    source_rows_by_identity: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for row in source_rows:
+        event_id = _strict_text(row.get("event_id"))
+        relation_group = _strict_text(row.get("relation_group")) or event_id
+        if event_id and relation_group:
+            source_rows_by_identity.setdefault((event_id, relation_group), []).append(row)
+
+    repair_rows: list[dict[str, Any]] = []
+    repair_status_counts: dict[str, int] = {}
+    for blocked in grouped_missing_blocked_rows.values():
+        event_id = _strict_text(blocked.get("event_id"))
+        relation_group = _strict_text(blocked.get("relation_group")) or event_id
+        matching_sources = source_rows_by_identity.get((event_id, relation_group), [])
+        status_counts = _source_row_status_counts(matching_sources)
+        repair_status = _constraint_graph_source_row_repair_status(status_counts)
+        if status_counts:
+            for source_status, source_count in status_counts.items():
+                source_repair_status = _constraint_graph_source_row_repair_status({source_status: source_count})
+                repair_status_counts[source_repair_status] = repair_status_counts.get(source_repair_status, 0) + source_count
+        else:
+            repair_status_counts[repair_status] = repair_status_counts.get(repair_status, 0) + 1
+        public_values = sorted(
+            {
+                str(row.get("public_source_provenance"))
+                for row in matching_sources
+                if isinstance(row.get("public_source_provenance"), str) and str(row.get("public_source_provenance")).strip()
+            }
+        )
+        source_samples: list[dict[str, Any]] = []
+        for source in matching_sources[:3]:
+            source_samples.append(
+                {
+                    "market_id": _strict_text(source.get("market_id")),
+                    "outcome_id": _strict_text(source.get("outcome_id")),
+                    "outcome_label": _strict_text(source.get("outcome_label")),
+                    "rules_source_status": _strict_text(source.get("rules_source_status"))
+                    or "missing_named_resolution_source",
+                    "rules_source": _strict_text(source.get("rules_source")),
+                    "rules_text_available": source.get("rules_text_available") is True,
+                    "rules_text_excerpt": _strict_text(source.get("rules_text_excerpt")),
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "runtime_policy_eligible": False,
+                }
+            )
+        repair_rows.append(
+            {
+                "event_id": event_id,
+                "relation_group": relation_group,
+                "constraint_type": _strict_text(blocked.get("constraint_type")),
+                "blockers": _string_list(blocked.get("blockers", [])),
+                "repair_status": repair_status,
+                "required_next_action": "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows",
+                "source_row_count": len(matching_sources),
+                "source_row_status_counts": status_counts,
+                "rules_text_available_count": sum(1 for row in matching_sources if row.get("rules_text_available") is True),
+                "rules_text_is_admissible_proof": False,
+                "public_source_provenance_values": public_values[:5],
+                "accepted_source_fields": ["resolution_source", "resolutionSource", "rules_source"],
+                "rejected_source_fields": ["rules_text", "rules", "question", "title", "public_source_provenance"],
+                "source_row_samples": source_samples,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "ready_for_live_submit": False,
+                "ready_to_load_funds": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+
+    bounded_limit = max(0, int(limit))
+    if missing_count <= 0:
+        status = "not_applicable_no_missing_rules_provenance"
+        required_next_action = "continue_constraint_graph_exactness_or_alpha_generation"
+    elif not source_rows:
+        status = "blocked_constraint_graph_source_rows_missing"
+        required_next_action = "materialize_constraint_graph_source_rows_before_resolution_source_repair"
+    else:
+        status = "blocked_pending_named_resolution_source_provenance_repair"
+        required_next_action = "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
+
+    return {
+        "version": 1,
+        "schema_version": "constraint_graph_resolution_source_provenance_repair_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema": polymarket_constraint_graph_source_rows.get("schema"),
+        "missing_rules_provenance_blocked_count": missing_count,
+        "constraint_graph_blocker_counts": graph_blocker_counts,
+        "source_artifact_row_count": _as_int(polymarket_constraint_graph_source_rows, "source_row_count"),
+        "source_artifact_rules_source_status_counts": _int_count_dict(
+            polymarket_constraint_graph_source_rows,
+            "rules_source_status_counts",
+        ),
+        "repair_row_count": len(repair_rows),
+        "repair_status_counts": dict(sorted(repair_status_counts.items())),
+        "repair_rows": repair_rows[:bounded_limit],
+        "pass_condition": "all blocked constraint graph source rows have named non-generic resolution_source evidence and still show positive after-cost constraint edge",
+        "kill_condition": "named-source repair is unavailable or repaired rows fail exactness/after-cost/freshness/fill proof",
+        "rules_text_is_admissible_proof": False,
+    }
+
+
+
 def _build_bounded_prediction_market_alpha_map_generation_package(
     *,
     bounded_alternate_family_discovery_experiment_package: Mapping[str, Any],
@@ -6164,6 +6329,7 @@ def _build_money_extraction_blocker_plan(
     kill_or_alternate_family_discovery_decision_package: Mapping[str, Any] | None = None,
     bounded_alternate_family_discovery_experiment_package: Mapping[str, Any] | None = None,
     bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any] | None = None,
+    constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -6250,6 +6416,13 @@ def _build_money_extraction_blocker_plan(
     )
     alpha_map_generation_action = str(alpha_map_generation.get("required_next_action") or "")
     alpha_map_generation_active = bool(alpha_map_generation.get("status"))
+    resolution_source_repair = (
+        constraint_graph_resolution_source_provenance_repair_package
+        if isinstance(constraint_graph_resolution_source_provenance_repair_package, Mapping)
+        else {}
+    )
+    resolution_source_repair_action = str(resolution_source_repair.get("required_next_action") or "")
+    resolution_source_repair_active = bool(resolution_source_repair.get("status"))
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -6340,6 +6513,14 @@ def _build_money_extraction_blocker_plan(
         and alpha_map_generation_action
     ):
         paper_pnl_next_action = alpha_map_generation_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and resolution_source_repair_active
+        and resolution_source_repair_action
+    ):
+        paper_pnl_next_action = resolution_source_repair_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -6503,6 +6684,15 @@ def _build_money_extraction_blocker_plan(
                     alpha_map_generation,
                     "candidate_shortfall_after_generation",
                 ),
+                "constraint_graph_resolution_source_repair_status": resolution_source_repair.get("status"),
+                "constraint_graph_resolution_source_repair_row_count": _as_int(
+                    resolution_source_repair,
+                    "repair_row_count",
+                ),
+                "constraint_graph_resolution_source_repair_status_counts": _int_count_dict(
+                    resolution_source_repair,
+                    "repair_status_counts",
+                ),
             },
             "blockers": paper_pnl_blockers,
             "next_action": paper_pnl_next_action,
@@ -6622,6 +6812,7 @@ def _build_existential_monetization_status(
     effective_paper_pnl_lcb_review_package: Mapping[str, Any],
     kill_or_alternate_family_discovery_decision_package: Mapping[str, Any],
     bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any],
+    constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
     polymarket_constraint_graph: Mapping[str, Any],
     prediction_market_alpha_map: Mapping[str, Any],
     same_venue_reprobe_repair_queue: Mapping[str, Any],
@@ -6633,6 +6824,11 @@ def _build_existential_monetization_status(
         kill_or_alternate_family_discovery_decision_package.get("current_direction_kill_recommended") is True
     )
     alpha_generation_status = str(bounded_prediction_market_alpha_map_generation_package.get("status") or "")
+    resolution_source_repair = (
+        constraint_graph_resolution_source_provenance_repair_package
+        if isinstance(constraint_graph_resolution_source_provenance_repair_package, Mapping)
+        else {}
+    )
     graph_blocker_counts = _int_count_dict(polymarket_constraint_graph, "blocker_counts")
     primary_graph_blocker = ""
     if graph_blocker_counts:
@@ -6662,6 +6858,11 @@ def _build_existential_monetization_status(
             else "pause_until_constraint_graph_proven_or_falsified"
         )
         required_next_action = _constraint_graph_frontier_next_action(primary_graph_blocker)
+        if primary_graph_blocker == "missing_rules_provenance" and resolution_source_repair:
+            required_next_action = str(
+                resolution_source_repair.get("required_next_action")
+                or required_next_action
+            )
         if primary_graph_blocker == "missing_rules_provenance":
             required_artifact = "constraint_graph_resolution_source_provenance_repair_package"
         elif primary_graph_blocker == "constraint_not_exact":
@@ -6752,6 +6953,15 @@ def _build_existential_monetization_status(
             "same_venue_reprobe_repair_bucket_counts": _int_count_dict(
                 same_venue_reprobe_repair_queue,
                 "repair_bucket_counts",
+            ),
+            "constraint_graph_resolution_source_repair_status": resolution_source_repair.get("status"),
+            "constraint_graph_resolution_source_repair_row_count": _as_int(
+                resolution_source_repair,
+                "repair_row_count",
+            ),
+            "constraint_graph_resolution_source_repair_status_counts": _int_count_dict(
+                resolution_source_repair,
+                "repair_status_counts",
             ),
         },
         "forbidden_actions_until_proof_exists": [
@@ -7333,6 +7543,10 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     polymarket_outcome_parity_path = _latest(artifacts_dir, "polymarket-outcome-parity-cycle-*.json")
     hyperliquid_parity_path = _latest(artifacts_dir, "hyperliquid-parity-cycle-*.json")
     polymarket_constraint_graph_path = _latest(artifacts_dir, "polymarket-constraint-graph-cycle-*.json")
+    polymarket_constraint_graph_source_rows_path = _latest(
+        artifacts_dir,
+        "polymarket-constraint-graph-source-rows-cycle-*.json",
+    )
     prediction_market_alpha_map_path = _latest(artifacts_dir, "prediction-market-alpha-map-cycle-*.json")
     broad_same_venue_reprobe_path = _latest(artifacts_dir, "broad-same-venue-reprobe-cycle-*.json")
     forecast_scorecard_repair_path = _latest(artifacts_dir, "forecast-scorecard-repair-cycle-*.json")
@@ -7347,6 +7561,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     polymarket_outcome_parity = _read_json(polymarket_outcome_parity_path)
     hyperliquid_parity = _read_json(hyperliquid_parity_path)
     polymarket_constraint_graph_payload = _read_json(polymarket_constraint_graph_path)
+    polymarket_constraint_graph_source_rows_payload = _read_json(polymarket_constraint_graph_source_rows_path)
     prediction_market_alpha_map_payload = _read_json(prediction_market_alpha_map_path)
     broad_same_venue_reprobe_payload = _read_json(broad_same_venue_reprobe_path)
     forecast_scorecard_repair_payload = _read_json(forecast_scorecard_repair_path)
@@ -7525,6 +7740,12 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
+    constraint_graph_resolution_source_provenance_repair_package = (
+        _build_constraint_graph_resolution_source_provenance_repair_package(
+            polymarket_constraint_graph=polymarket_constraint_graph,
+            polymarket_constraint_graph_source_rows=polymarket_constraint_graph_source_rows_payload,
+        )
+    )
     prediction_market_alpha_map = _build_prediction_market_alpha_map_summary(prediction_market_alpha_map_payload)
     broad_same_venue_reprobe = _build_broad_same_venue_reprobe_summary(broad_same_venue_reprobe_payload)
     same_venue_reprobe_repair_queue = _build_same_venue_reprobe_repair_queue(
@@ -7739,6 +7960,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         bounded_prediction_market_alpha_map_generation_package=(
             bounded_prediction_market_alpha_map_generation_package
         ),
+        constraint_graph_resolution_source_provenance_repair_package=(
+            constraint_graph_resolution_source_provenance_repair_package
+        ),
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
@@ -7753,6 +7977,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         bounded_prediction_market_alpha_map_generation_package=(
             bounded_prediction_market_alpha_map_generation_package
+        ),
+        constraint_graph_resolution_source_provenance_repair_package=(
+            constraint_graph_resolution_source_provenance_repair_package
         ),
         polymarket_constraint_graph=polymarket_constraint_graph,
         prediction_market_alpha_map=prediction_market_alpha_map,
@@ -7795,6 +8022,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             "polymarket_outcome_parity": polymarket_outcome_parity_path.name if polymarket_outcome_parity_path else None,
             "hyperliquid_parity": hyperliquid_parity_path.name if hyperliquid_parity_path else None,
             "polymarket_constraint_graph": polymarket_constraint_graph_path.name if polymarket_constraint_graph_path else None,
+            "polymarket_constraint_graph_source_rows": (
+                polymarket_constraint_graph_source_rows_path.name
+                if polymarket_constraint_graph_source_rows_path
+                else None
+            ),
             "prediction_market_alpha_map": prediction_market_alpha_map_path.name if prediction_market_alpha_map_path else None,
             "broad_same_venue_reprobe": broad_same_venue_reprobe_path.name if broad_same_venue_reprobe_path else None,
             "forecast_scorecard_repair": forecast_scorecard_repair_path.name if forecast_scorecard_repair_path else None,
@@ -7817,6 +8049,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_candidate_audit": same_venue_candidate_audit,
         "broad_same_venue_discovery": broad_same_venue_discovery,
         "polymarket_constraint_graph": polymarket_constraint_graph,
+        "constraint_graph_resolution_source_provenance_repair_package": (
+            constraint_graph_resolution_source_provenance_repair_package
+        ),
         "broad_same_venue_reprobe": broad_same_venue_reprobe,
         "same_venue_reprobe_repair_queue": same_venue_reprobe_repair_queue,
         "forecast_policy_pnl_counterfactual": forecast_policy_pnl_counterfactual,
