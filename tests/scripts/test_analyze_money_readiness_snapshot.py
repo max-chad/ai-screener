@@ -3232,11 +3232,12 @@ def test_money_extraction_plan_same_venue_track_uses_zero_spread_survivor_route(
 
 
 
-def test_same_venue_strict_repair_prioritizes_fresh_spread_reprobe_when_no_candidates_survive_spread() -> None:
+def test_same_venue_strict_repair_kills_family_when_fresh_reprobe_confirms_zero_spread_survivors() -> None:
     module = _load_module()
 
     package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         same_venue_reprobe_repair_queue={
+            "artifact_present": True,
             "candidate_count": 2,
             "fresh_quote_candidate_count": 2,
             "fair_value_available_count": 0,
@@ -3257,8 +3258,11 @@ def test_same_venue_strict_repair_prioritizes_fresh_spread_reprobe_when_no_candi
     )
 
     assert package["candidate_pool_after_spread_filter_count"] == 0
-    assert package["status"] == "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair"
-    assert package["required_next_action"] == "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+    assert package["spread_viability_decision"] == "kill_same_venue_family_or_expand_next_alpha_family"
+    assert package["status"] == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
+    assert package["required_next_action"] == "kill_same_venue_spread_dislocation_family_or_expand_next_alpha_family_offline"
+    assert package["spread_survivor_shortfall"] == 2
+    assert package["spread_reprobe_already_fresh"] is True
     assert package["repair_track_counts"] == {"spread_filter_or_fresh_reprobe": 2}
     assert package["deferred_repair_track_counts"] == {
         "requested_notional_materialization": 2,

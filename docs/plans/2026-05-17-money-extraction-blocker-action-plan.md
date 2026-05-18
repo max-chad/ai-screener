@@ -143,7 +143,9 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Spread-survivor strict-repair scoping implemented:** Same-venue strict-FV/notional repair now separates full-artifact spread survivors from spread-failed deferred rows before emitting repair-track counts. Requested-notional and strict-FV materialization counts are scoped to candidates that survive the spread filter, while wide-spread rows remain in `spread_filter_or_fresh_reprobe` / `deferred_repair_track_counts`; this avoids sample-limited or spread-failed rows inflating the actionable notional/FV repair frontier.
 
-**Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
+**Fresh zero-spread-survivor kill routing implemented:** When the same-venue reprobe artifact is present, all candidates are fresh, and the spread filter still leaves zero survivors, the strict-repair package now emits `status=failed_fresh_same_venue_reprobe_zero_spread_survivors`, `spread_viability_decision=kill_same_venue_family_or_expand_next_alpha_family`, and routes to `kill_same_venue_spread_dislocation_family_or_expand_next_alpha_family_offline`. This prevents looping back into notional/FV materialization or another routine fresh-spread reprobe after fresh evidence already proved the family has no viable spread survivors.
+
+**Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence or fresh spread survivors is a valid kill/falsification outcome for those rows/families.
 
 ---
 

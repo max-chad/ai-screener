@@ -1916,21 +1916,39 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         repair_track_counts = {
             "spread_filter_or_fresh_reprobe": repair_bucket_counts.get("wide_spread", len(rows))
         }
+    candidate_count = _as_int(same_venue_reprobe_repair_queue, "candidate_count")
+    fresh_quote_candidate_count = _as_int(same_venue_reprobe_repair_queue, "fresh_quote_candidate_count")
+    spread_reprobe_already_fresh = (
+        same_venue_reprobe_repair_queue.get("artifact_present") is True
+        and candidate_count > 0
+        and fresh_quote_candidate_count >= candidate_count
+    )
+    spread_survivor_shortfall = max(0, min(candidate_count, fresh_quote_candidate_count or candidate_count) - candidate_pool_after_spread_filter_count)
+
     if not selected_by_alpha_frontier:
         status = "blocked_same_venue_reprobe_repair_not_selected_by_alpha_frontier"
         required_next_action = "route_alpha_frontier_to_same_venue_reprobe_before_repair_package"
+        spread_viability_decision = "not_selected_by_alpha_frontier"
     elif not rows:
         status = "blocked_no_same_venue_reprobe_repair_rows"
         required_next_action = "collect_or_rebuild_same_venue_reprobe_repair_queue"
+        spread_viability_decision = "collect_reprobe_repair_rows"
+    elif all_rows_blocked_by_spread and spread_reprobe_already_fresh:
+        status = "failed_fresh_same_venue_reprobe_zero_spread_survivors"
+        required_next_action = "kill_same_venue_spread_dislocation_family_or_expand_next_alpha_family_offline"
+        spread_viability_decision = "kill_same_venue_family_or_expand_next_alpha_family"
     elif all_rows_blocked_by_spread:
         status = "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair"
         required_next_action = "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+        spread_viability_decision = "rerun_fresh_spread_reprobe_before_family_kill"
     elif repair_track_counts:
         status = "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
         required_next_action = "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+        spread_viability_decision = "repair_surviving_spread_candidates"
     else:
         status = "ready_for_same_venue_after_cost_edge_revalidation"
         required_next_action = "recompute_same_venue_after_cost_edge_after_repair"
+        spread_viability_decision = "spread_survivors_ready_for_after_cost_revalidation"
     return {
         "version": 1,
         "schema_version": "same_venue_reprobe_strict_fv_notional_spread_repair_package_v1",
@@ -1947,14 +1965,17 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         "required_next_action": required_next_action,
         "source_schema_version": same_venue_reprobe_repair_queue.get("schema_version"),
         "selected_by_alpha_frontier": selected_by_alpha_frontier,
-        "candidate_count": _as_int(same_venue_reprobe_repair_queue, "candidate_count"),
-        "fresh_quote_candidate_count": _as_int(same_venue_reprobe_repair_queue, "fresh_quote_candidate_count"),
+        "candidate_count": candidate_count,
+        "fresh_quote_candidate_count": fresh_quote_candidate_count,
         "fair_value_available_count": _as_int(same_venue_reprobe_repair_queue, "fair_value_available_count"),
         "positive_after_cost_edge_count": _as_int(same_venue_reprobe_repair_queue, "positive_after_cost_edge_count"),
         "repair_bucket_counts": repair_bucket_counts,
         "repair_track_counts": repair_track_counts,
         "deferred_repair_track_counts": deferred_repair_track_counts,
         "repair_track_count": len(repair_track_counts),
+        "spread_viability_decision": spread_viability_decision,
+        "spread_reprobe_already_fresh": spread_reprobe_already_fresh,
+        "spread_survivor_shortfall": spread_survivor_shortfall,
         "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
         "spread_failed_deferred_row_count": spread_failed_deferred_row_count,
         "rows": rows[: max(0, int(limit))],
