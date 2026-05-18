@@ -5245,13 +5245,79 @@ def test_alpha_map_generation_package_treats_exhausted_resolution_provenance_as_
             "paper_execution_authorized": True,
             "live_execution_authorized": True,
         },
-        broad_same_venue_reprobe={"candidate_count": 10},
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 10},
+            "fill_realism_blocker_counts": {"missing_requested_notional": 10, "wide_spread": 7},
+            "rows": [
+                {
+                    "candidate_key": "spread-a",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "buy",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                }
+            ],
+        },
     )
 
     assert package["status"] == "blocked_constraint_graph_provenance_exhausted_current_lane_falsified"
-    assert package["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert (
+        package["required_next_action"]
+        == "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline"
+    )
     assert package["constraint_graph_exhausted_repair_status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
     assert package["constraint_graph_falsified_repair_row_count"] == 11
+    assert package["next_candidate_family_lane"] == "same_venue_reprobe_strict_fv_repair"
+    assert package["next_candidate_family_lanes"][:2] == [
+        {
+            "lane_id": "same_venue_reprobe_strict_fv_repair",
+            "source_package": "broad_same_venue_reprobe",
+            "status": "blocked_pending_strict_fv_notional_spread_repair",
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "required_next_action": "repair_reprobe_requested_notional_strict_fv_and_spread_before_after_cost_edge_review",
+            "repair_bucket_counts": {
+                "missing_requested_notional": 10,
+                "missing_strict_fv_linkage": 10,
+                "wide_spread": 7,
+            },
+            "sample_rows": [
+                {
+                    "candidate_key": "spread-a",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "buy",
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "runtime_policy_eligible": False,
+                }
+            ],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+        {
+            "lane_id": "polymarket_constraint_graph",
+            "source_package": "constraint_graph_resolution_source_provenance_repair_package",
+            "status": "falsified_or_exhausted",
+            "candidate_count": 0,
+            "falsified_repair_row_count": 11,
+            "required_next_action": "do_not_reopen_without_new_external_named_resolution_source_artifact",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+    ]
     assert "constraint_graph_provenance_exhausted_current_lane_falsified" in package["blockers"]
     assert "constraint_graph_blocked_candidates" not in package["blockers"]
     assert package["constraint_graph_repair_frontier"][0]["paper_execution_authorized"] is False
@@ -5277,7 +5343,7 @@ def test_existential_status_redirects_exhausted_constraint_graph_lane_to_next_al
         kill_or_alternate_family_discovery_decision_package={"current_direction_kill_recommended": True},
         bounded_prediction_market_alpha_map_generation_package={
             "status": "blocked_constraint_graph_provenance_exhausted_current_lane_falsified",
-            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+            "required_next_action": "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline",
         },
         constraint_graph_resolution_source_provenance_repair_package={
             "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
@@ -5306,7 +5372,10 @@ def test_existential_status_redirects_exhausted_constraint_graph_lane_to_next_al
 
     assert status["verdict"] == "PAUSE_AND_PROVE"
     assert status["current_direction_decision"] == "constraint_graph_provenance_lane_falsified_redirect_to_next_alpha_family"
-    assert status["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert (
+        status["required_next_action"]
+        == "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline"
+    )
     assert status["required_proof_disproof_artifact"] == "bounded_prediction_market_alpha_map_generation_package"
     assert status["proof_frontier"]["constraint_graph_resolution_source_repair_status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
     assert status["proof_frontier"]["frontier_rows"][0]["paper_execution_authorized"] is False

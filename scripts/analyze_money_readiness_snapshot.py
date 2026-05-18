@@ -3969,6 +3969,89 @@ def _alpha_map_edge_proof_frontier_candidates(edge_proof_state: Mapping[str, Any
     return rows
 
 
+def _same_venue_reprobe_sample_rows(broad_same_venue_reprobe: Mapping[str, Any], *, limit: int = 3) -> list[dict[str, Any]]:
+    raw_rows = broad_same_venue_reprobe.get("rows", [])
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        return []
+    rows: list[dict[str, Any]] = []
+    capped_limit = max(0, min(int(limit), 3))
+    for raw in raw_rows:
+        if len(rows) >= capped_limit:
+            break
+        if not isinstance(raw, Mapping):
+            continue
+        rows.append(
+            {
+                "candidate_key": _strict_text(raw.get("candidate_key")),
+                "family": _strict_text(raw.get("family")),
+                "market_id": _strict_text(raw.get("market_id")),
+                "token_id": _strict_text(raw.get("token_id")),
+                "trade_side": _strict_text(raw.get("trade_side")),
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+    return rows
+
+
+def _bounded_next_candidate_family_lanes(
+    *,
+    broad_same_venue_reprobe: Mapping[str, Any],
+    graph_provenance_exhausted: bool,
+    graph_resolution_repair: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    lanes: list[dict[str, Any]] = []
+    same_venue_candidate_count = _as_int(broad_same_venue_reprobe, "candidate_count")
+    if same_venue_candidate_count > 0:
+        fair_value_available_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
+        positive_after_cost_edge_count = _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count")
+        fresh_quote_candidate_count = _as_int(broad_same_venue_reprobe, "fresh_quote_candidate_count")
+        repair_bucket_counts: dict[str, int] = {}
+        fair_value_reasons = _int_count_dict(broad_same_venue_reprobe, "fair_value_unavailable_reason_counts")
+        fill_blockers = _int_count_dict(broad_same_venue_reprobe, "fill_realism_blocker_counts")
+        if fair_value_available_count <= 0 or fair_value_reasons:
+            repair_bucket_counts["missing_strict_fv_linkage"] = max(
+                same_venue_candidate_count,
+                sum(fair_value_reasons.values()),
+            )
+        for blocker, count in fill_blockers.items():
+            repair_bucket_counts[blocker] = count
+        if repair_bucket_counts or positive_after_cost_edge_count <= 0:
+            lanes.append(
+                {
+                    "lane_id": "same_venue_reprobe_strict_fv_repair",
+                    "source_package": "broad_same_venue_reprobe",
+                    "status": "blocked_pending_strict_fv_notional_spread_repair",
+                    "candidate_count": same_venue_candidate_count,
+                    "fresh_quote_candidate_count": fresh_quote_candidate_count,
+                    "fair_value_available_count": fair_value_available_count,
+                    "positive_after_cost_edge_count": positive_after_cost_edge_count,
+                    "required_next_action": "repair_reprobe_requested_notional_strict_fv_and_spread_before_after_cost_edge_review",
+                    "repair_bucket_counts": dict(sorted(repair_bucket_counts.items())),
+                    "sample_rows": _same_venue_reprobe_sample_rows(broad_same_venue_reprobe),
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "runtime_policy_eligible": False,
+                }
+            )
+    if graph_provenance_exhausted:
+        lanes.append(
+            {
+                "lane_id": "polymarket_constraint_graph",
+                "source_package": "constraint_graph_resolution_source_provenance_repair_package",
+                "status": "falsified_or_exhausted",
+                "candidate_count": 0,
+                "falsified_repair_row_count": _as_int(graph_resolution_repair, "repair_row_count"),
+                "required_next_action": "do_not_reopen_without_new_external_named_resolution_source_artifact",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "runtime_policy_eligible": False,
+            }
+        )
+    return lanes
+
+
 def _constraint_graph_frontier_next_action(primary_blocker: str) -> str:
     if primary_blocker in {"missing_rules_provenance", "generic_rules_provenance"}:
         return "repair_resolution_rules_source_provenance_for_constraint_graph"
@@ -4427,6 +4510,16 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         and _as_int(graph_resolution_repair, "repair_row_count") > 0
         and _as_int(graph_resolution_repair, "materialized_named_source_group_count") == 0
     )
+    next_candidate_family_lanes = _bounded_next_candidate_family_lanes(
+        broad_same_venue_reprobe=broad_same_venue_reprobe,
+        graph_provenance_exhausted=graph_provenance_exhausted,
+        graph_resolution_repair=graph_resolution_repair,
+    )
+    next_candidate_family_lane = (
+        _strict_text(next_candidate_family_lanes[0].get("lane_id"))
+        if next_candidate_family_lanes
+        else "polymarket_constraint_graph"
+    )
     graph_source_row_count = _as_int(graph, "source_row_count")
     graph_source_present = (
         graph.get("artifact_present") is True
@@ -4487,7 +4580,11 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         required_next_action = "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
     elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0 and graph_provenance_exhausted:
         status = "blocked_constraint_graph_provenance_exhausted_current_lane_falsified"
-        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
+        required_next_action = (
+            "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline"
+            if next_candidate_family_lane == "same_venue_reprobe_strict_fv_repair"
+            else "expand_or_falsify_next_prediction_market_alpha_family_offline"
+        )
     elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0:
         status = "blocked_constraint_graph_rows_need_repair"
         required_next_action = "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
@@ -4540,7 +4637,8 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "alpha_map_edge_proof_frontier_candidates": alpha_edge_proof_frontier_candidates,
         "candidate_shortfall_after_generation": shortfall,
         "blockers": list(dict.fromkeys(blockers)),
-        "next_candidate_family_lane": "polymarket_constraint_graph",
+        "next_candidate_family_lane": next_candidate_family_lane,
+        "next_candidate_family_lanes": next_candidate_family_lanes,
     }
 
 
