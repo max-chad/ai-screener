@@ -3054,6 +3054,60 @@ def test_same_venue_reprobe_repair_queue_uses_full_artifact_rows_not_summary_sam
     assert queue["repair_rows"][0]["live_execution_authorized"] is False
 
 
+def test_same_venue_strict_repair_uses_full_reprobe_counts_not_limited_rows() -> None:
+    module = _load_module()
+    rows = [
+        {
+            "candidate_key": "tight-a",
+            "requested_notional": 0.0,
+            "fair_value_probability_available": False,
+            "spread_bps": 25.0,
+            "max_spread_bps": 500.0,
+        },
+        {
+            "candidate_key": "wide-b",
+            "requested_notional": 0.0,
+            "fair_value_probability_available": False,
+            "spread_bps": 900.0,
+            "max_spread_bps": 500.0,
+        },
+        {
+            "candidate_key": "tight-c",
+            "requested_notional": 0.0,
+            "fair_value_probability_available": False,
+            "spread_bps": 30.0,
+            "max_spread_bps": 500.0,
+        },
+    ]
+    queue = module._build_same_venue_reprobe_repair_queue(
+        {"candidate_count": 3, "fresh_quote_candidate_count": 3, "rows": rows},
+        limit=1,
+    )
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue=queue,
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        limit=1,
+    )
+
+    assert [row["candidate_key"] for row in package["rows"]] == ["tight-a"]
+    assert package["candidate_pool_after_spread_filter_count"] == 2
+    assert package["spread_failed_deferred_row_count"] == 1
+    assert package["repair_track_counts"] == {
+        "requested_notional_materialization": 2,
+        "strict_fv_linkage_materialization": 2,
+        "spread_filter_or_fresh_reprobe": 1,
+    }
+    assert package["deferred_repair_track_counts"] == {
+        "requested_notional_materialization": 1,
+        "strict_fv_linkage_materialization": 1,
+    }
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
 def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_bundles_parallel_repairs_fail_closed() -> None:
     module = _load_module()
 
@@ -3109,10 +3163,15 @@ def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_bundles_par
     assert package["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
     assert package["repair_track_count"] == 3
     assert package["repair_track_counts"] == {
-        "requested_notional_materialization": 2,
-        "strict_fv_linkage_materialization": 3,
+        "requested_notional_materialization": 1,
+        "strict_fv_linkage_materialization": 1,
         "spread_filter_or_fresh_reprobe": 1,
     }
+    assert package["deferred_repair_track_counts"] == {
+        "requested_notional_materialization": 1,
+        "strict_fv_linkage_materialization": 1,
+    }
+    assert package["spread_failed_deferred_row_count"] == 1
     assert package["candidate_pool_after_spread_filter_count"] == 1
     assert package["rows"][0]["row_repair_actions"] == [
         "materialize_requested_notional",

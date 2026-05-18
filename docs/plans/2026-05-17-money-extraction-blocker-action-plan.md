@@ -141,6 +141,8 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Money-printing readiness implemented:** The snapshot now emits `money_printing_readiness_report` as the blunt operator-facing answer. Current verdict is `NOT_READY_PAUSE_AND_PROVE`, `readiness_percent=0`, and `money_printing_ready=false` until monetizable alpha, same-venue after-cost revalidation, paper PnL LCB, funding, and live-submit boundaries all pass separately. This report deliberately ignores hostile source authorization flags and forces paper/live/funding/runtime false.
 
+**Spread-survivor strict-repair scoping implemented:** Same-venue strict-FV/notional repair now separates full-artifact spread survivors from spread-failed deferred rows before emitting repair-track counts. Requested-notional and strict-FV materialization counts are scoped to candidates that survive the spread filter, while wide-spread rows remain in `spread_filter_or_fresh_reprobe` / `deferred_repair_track_counts`; this avoids sample-limited or spread-failed rows inflating the actionable notional/FV repair frontier.
+
 **Acceptance:** This package is still not edge evidence. It is the repair/falsification queue. Passing requires named non-generic resolution-source evidence plus revalidation of exactness, after-cost edge, freshness, and fill proof. Failure to materialize named source evidence is a valid kill/falsification outcome for those rows.
 
 ---

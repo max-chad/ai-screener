@@ -1731,6 +1731,19 @@ def _build_same_venue_reprobe_repair_queue(
         "unknown_reprobe_blocker",
     ]
     primary = next((bucket for bucket in priority if counts.get(bucket, 0) > 0), None)
+    survivor_counts: dict[str, int] = {}
+    spread_deferred_counts: dict[str, int] = {}
+    candidate_pool_after_spread_filter_count = 0
+    spread_failed_deferred_row_count = 0
+    for row in repair_rows:
+        target_counts = survivor_counts
+        if "wide_spread" in row.get("repair_buckets", []):
+            spread_failed_deferred_row_count += 1
+            target_counts = spread_deferred_counts
+        else:
+            candidate_pool_after_spread_filter_count += 1
+        for bucket in row.get("repair_buckets", []):
+            target_counts[bucket] = target_counts.get(bucket, 0) + 1
     action_by_bucket = {
         "missing_requested_notional": "repair_reprobe_requested_notional_before_ev_review",
         "missing_strict_fv_linkage": "repair_reprobe_strict_fv_linkage_before_after_cost_ev",
@@ -1759,6 +1772,16 @@ def _build_same_venue_reprobe_repair_queue(
         "after_cost_edge_available_count": _as_int(broad_same_venue_reprobe, "after_cost_edge_available_count"),
         "positive_after_cost_edge_count": _as_int(broad_same_venue_reprobe, "positive_after_cost_edge_count"),
         "repair_bucket_counts": {bucket: counts[bucket] for bucket in priority if counts.get(bucket, 0) > 0},
+        "surviving_spread_repair_bucket_counts": {
+            bucket: survivor_counts[bucket] for bucket in priority if survivor_counts.get(bucket, 0) > 0
+        },
+        "spread_failed_deferred_repair_bucket_counts": {
+            bucket: spread_deferred_counts[bucket]
+            for bucket in priority
+            if spread_deferred_counts.get(bucket, 0) > 0
+        },
+        "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
+        "spread_failed_deferred_row_count": spread_failed_deferred_row_count,
         "primary_repair_bucket": primary,
         "required_next_action": action_by_bucket.get(primary or "", "wait_for_broad_same_venue_reprobe_artifact"),
         "source_aggregate_blockers": {
@@ -1828,30 +1851,68 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
             if isinstance(raw, Mapping):
                 rows.append(_same_venue_reprobe_strict_repair_row(raw))
     repair_bucket_counts = _int_count_dict(same_venue_reprobe_repair_queue, "repair_bucket_counts")
+    survivor_bucket_counts = _int_count_dict(
+        same_venue_reprobe_repair_queue,
+        "surviving_spread_repair_bucket_counts",
+    )
+    spread_deferred_bucket_counts = _int_count_dict(
+        same_venue_reprobe_repair_queue,
+        "spread_failed_deferred_repair_bucket_counts",
+    )
     repair_track_counts: dict[str, int] = {}
     deferred_repair_track_counts: dict[str, int] = {}
-    if repair_bucket_counts.get("missing_requested_notional", 0) > 0:
-        repair_track_counts["requested_notional_materialization"] = repair_bucket_counts["missing_requested_notional"]
-    if repair_bucket_counts.get("missing_strict_fv_linkage", 0) > 0:
-        repair_track_counts["strict_fv_linkage_materialization"] = repair_bucket_counts["missing_strict_fv_linkage"]
-    if repair_bucket_counts.get("missing_or_sloppy_cost_inputs", 0) > 0:
-        repair_track_counts["fee_slippage_cost_input_repair"] = repair_bucket_counts["missing_or_sloppy_cost_inputs"]
+    candidate_pool_after_spread_filter_count = _as_int(
+        same_venue_reprobe_repair_queue,
+        "candidate_pool_after_spread_filter_count",
+    )
+    if candidate_pool_after_spread_filter_count <= 0:
+        candidate_pool_after_spread_filter_count = sum(
+            1 for row in rows if row.get("candidate_pool_survives_spread_filter") is True
+        )
+    all_rows_blocked_by_spread = bool(rows) and candidate_pool_after_spread_filter_count == 0
+    spread_failed_deferred_row_count = _as_int(
+        same_venue_reprobe_repair_queue,
+        "spread_failed_deferred_row_count",
+    )
+    if spread_failed_deferred_row_count <= 0:
+        spread_failed_deferred_row_count = sum(
+            1 for row in rows if row.get("candidate_pool_survives_spread_filter") is not True
+        )
+
+    track_by_bucket = {
+        "missing_requested_notional": "requested_notional_materialization",
+        "missing_strict_fv_linkage": "strict_fv_linkage_materialization",
+        "missing_or_sloppy_cost_inputs": "fee_slippage_cost_input_repair",
+        "low_capacity": "capacity_or_notional_repair",
+        "non_positive_after_cost_edge": "non_positive_after_cost_drop_or_recompute",
+    }
+    for bucket, track in track_by_bucket.items():
+        count = survivor_bucket_counts.get(bucket, 0)
+        if count > 0:
+            repair_track_counts[track] = count
+        deferred_count = spread_deferred_bucket_counts.get(bucket, 0)
+        if deferred_count > 0:
+            deferred_repair_track_counts[track] = deferred_count
+    if not repair_track_counts and not deferred_repair_track_counts:
+        if rows:
+            for row in rows:
+                target = (
+                    deferred_repair_track_counts
+                    if row.get("candidate_pool_survives_spread_filter") is not True
+                    else repair_track_counts
+                )
+                for bucket in row.get("repair_buckets", []):
+                    track = track_by_bucket.get(str(bucket))
+                    if track:
+                        target[track] = target.get(track, 0) + 1
+        else:
+            for bucket, track in track_by_bucket.items():
+                count = repair_bucket_counts.get(bucket, 0)
+                if count > 0:
+                    repair_track_counts[track] = count
     if repair_bucket_counts.get("wide_spread", 0) > 0:
         repair_track_counts["spread_filter_or_fresh_reprobe"] = repair_bucket_counts["wide_spread"]
-    if repair_bucket_counts.get("low_capacity", 0) > 0:
-        repair_track_counts["capacity_or_notional_repair"] = repair_bucket_counts["low_capacity"]
-    if repair_bucket_counts.get("non_positive_after_cost_edge", 0) > 0:
-        repair_track_counts["non_positive_after_cost_drop_or_recompute"] = repair_bucket_counts[
-            "non_positive_after_cost_edge"
-        ]
-    candidate_pool_after_spread_filter_count = sum(1 for row in rows if row.get("candidate_pool_survives_spread_filter") is True)
-    all_rows_blocked_by_spread = bool(rows) and candidate_pool_after_spread_filter_count == 0
     if all_rows_blocked_by_spread:
-        deferred_repair_track_counts = {
-            key: value
-            for key, value in repair_track_counts.items()
-            if key != "spread_filter_or_fresh_reprobe"
-        }
         repair_track_counts = {
             "spread_filter_or_fresh_reprobe": repair_bucket_counts.get("wide_spread", len(rows))
         }
@@ -1895,6 +1956,7 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         "deferred_repair_track_counts": deferred_repair_track_counts,
         "repair_track_count": len(repair_track_counts),
         "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
+        "spread_failed_deferred_row_count": spread_failed_deferred_row_count,
         "rows": rows[: max(0, int(limit))],
     }
 
