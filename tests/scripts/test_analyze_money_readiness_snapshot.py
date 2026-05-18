@@ -4887,6 +4887,52 @@ def test_alpha_map_generation_package_treats_constraint_graph_no_edge_as_falsifi
     assert "constraint_graph_no_edge_candidates" in package["blockers"]
 
 
+def test_alpha_map_generation_package_routes_mixed_no_edge_and_blocked_graph_to_repair() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 98,
+            "candidate_count": 0,
+            "no_edge_count": 25,
+            "blocked_count": 24,
+            "blocker_counts": {"missing_rules_provenance": 24},
+            "blocked_rows": [
+                {
+                    "event_id": "event-missing-rules",
+                    "relation_group": "binary-pair",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                }
+            ],
+            "no_edge_rows": [
+                {
+                    "event_id": "event-no-edge",
+                    "relation_group": "clean-binary-pair",
+                    "constraint_type": "binary_complement_underround",
+                    "reason": "true_no_constraint_violation_after_costs",
+                }
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_constraint_graph_rows_need_repair"
+    assert package["required_next_action"] == "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
+    assert package["constraint_graph_no_edge_count"] == 25
+    assert package["constraint_graph_blocked_count"] == 24
+    assert package["constraint_graph_repair_frontier"][0]["primary_blocker"] == "missing_rules_provenance"
+    assert "constraint_graph_no_edge_candidates" in package["blockers"]
+    assert "constraint_graph_blocked_candidates" in package["blockers"]
+
+
 def test_build_summary_routes_materialized_constraint_graph_to_alpha_map_artifact_build(tmp_path) -> None:
     module = _load_module()
     (tmp_path / "polymarket-constraint-graph-cycle-77.json").write_text(

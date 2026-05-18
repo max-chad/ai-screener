@@ -155,6 +155,14 @@ def build_polymarket_constraint_graph_artifact(
         )
         _append_result(basket, candidates, no_edge_rows, blocked_rows)
 
+        binary_complement = _evaluate_binary_complement(
+            event_id=event_id,
+            relation_group=relation_group,
+            rows=group_rows,
+            min_edge_bps=min_edge_bps,
+        )
+        _append_result(binary_complement, candidates, no_edge_rows, blocked_rows)
+
         threshold = _evaluate_threshold_monotonicity(
             event_id=event_id,
             relation_group=relation_group,
@@ -259,6 +267,57 @@ def _evaluate_basket(
     }
 
 
+def _evaluate_binary_complement(
+    *,
+    event_id: str,
+    relation_group: str,
+    rows: Sequence[Mapping[str, Any]],
+    min_edge_bps: float,
+) -> dict[str, Any] | None:
+    if len(rows) != 2:
+        return None
+    if any(_number(row.get("threshold")) is not None for row in rows):
+        return None
+    if not _exact_binary_complement_rows(rows):
+        return _blocked(event_id, relation_group, "binary_complement_underround", ("constraint_not_exact",))
+    row_blockers = _row_blockers(rows)
+    if row_blockers:
+        return _blocked(event_id, relation_group, "binary_complement_underround", row_blockers)
+    prices = [_unit(row.get("best_ask")) for row in rows]
+    if any(price is None for price in prices):
+        return _blocked(event_id, relation_group, "binary_complement_underround", ("missing_executable_price",))
+    ask_sum = sum(price for price in prices if price is not None)
+    edge_bps = max(0.0, (1.0 - ask_sum) * 10_000.0)
+    if edge_bps < min_edge_bps:
+        return _no_edge(event_id, relation_group, "binary_complement_underround", "true_no_constraint_violation_after_costs")
+    return {
+        "status": "candidate",
+        "candidate_key": _candidate_key(event_id, relation_group, "binary_complement_underround"),
+        "family": "constraint_violation",
+        "constraint_type": "binary_complement_underround",
+        "venue": "polymarket",
+        "event_id": event_id,
+        "relation_group": relation_group,
+        "market_id": _text(rows[0].get("market_id")),
+        "outcome_id": "constraint:binary_complement_underround",
+        "market_ids": [_text(row.get("market_id")) for row in rows],
+        "best_bid": _unit(rows[0].get("best_bid")),
+        "best_ask": _unit(rows[0].get("best_ask")),
+        "depth_notional": _aggregate_depth(rows),
+        "source_leg_count": len(rows),
+        "expected_edge_after_costs_bps": round(edge_bps, 6),
+        "price_source": "best_bid_ask_depth",
+        "public_source_provenance": "polymarket_gamma_event",
+        **_resolution_source_evidence(rows),
+        **_fill_replay_evidence(rows),
+        **_manipulation_risk_evidence(rows),
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+    }
+
+
 def _evaluate_threshold_monotonicity(
     *,
     event_id: str,
@@ -345,6 +404,30 @@ def _no_edge(event_id: str, relation_group: str, constraint_type: str, reason: s
 
 def _candidate_key(event_id: str, relation_group: str, constraint_type: str) -> str:
     return f"constraint_violation|polymarket|{event_id}|{relation_group}|{constraint_type}"
+
+
+def _exact_binary_complement_rows(rows: Sequence[Mapping[str, Any]]) -> bool:
+    if len(rows) != 2:
+        return False
+    market_ids = {_text(row.get("market_id")) for row in rows}
+    if len(market_ids) != 1 or not next(iter(market_ids), ""):
+        return False
+    labels = {_normalized_binary_label(row.get("outcome_label") or row.get("outcome_id")) for row in rows}
+    return labels in ({"up", "down"}, {"yes", "no"})
+
+
+def _normalized_binary_label(raw: Any) -> str:
+    label = _text(raw).casefold()
+    normalized = " ".join(label.replace("_", " ").replace("-", " ").split())
+    aliases = {
+        "up": "up",
+        "higher": "up",
+        "yes": "yes",
+        "down": "down",
+        "lower": "down",
+        "no": "no",
+    }
+    return aliases.get(normalized, normalized)
 
 
 def _resolution_source_evidence(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

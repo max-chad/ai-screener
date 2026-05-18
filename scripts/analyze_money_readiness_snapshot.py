@@ -4153,12 +4153,12 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
     elif graph_source_present and graph_candidate_count > 0:
         status = "blocked_alpha_map_artifact_not_materialized"
         required_next_action = "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
-    elif graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
-        status = "blocked_constraint_graph_no_edge_candidates"
-        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
     elif graph_source_present and graph_blocked_count > 0 and graph_candidate_count <= 0:
         status = "blocked_constraint_graph_rows_need_repair"
         required_next_action = "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
+    elif graph_source_present and graph_no_edge_count > 0 and graph_candidate_count <= 0:
+        status = "blocked_constraint_graph_no_edge_candidates"
+        required_next_action = "expand_or_falsify_next_prediction_market_alpha_family_offline"
     elif source_artifact_count <= 0:
         status = "blocked_no_alpha_source_artifacts"
         required_next_action = "collect_bounded_alpha_source_artifacts_offline"

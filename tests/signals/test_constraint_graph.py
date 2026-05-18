@@ -179,6 +179,112 @@ def test_constraint_graph_reports_no_edge_when_basket_is_clean_after_costs() -> 
     assert artifact["no_edge_reason_counts"] == {"true_no_constraint_violation_after_costs": 1}
 
 
+def test_constraint_graph_evaluates_binary_complement_pairs_as_no_edge_or_candidate() -> None:
+    no_edge = build_polymarket_constraint_graph_artifact(
+        cycle_id=215,
+        rows=[
+            _row(
+                market_id="eth-up-down",
+                outcome_id="Up",
+                best_bid=0.50,
+                best_ask=0.51,
+                relation_group="eth-updown-5m",
+                rules_source="https://data.chain.link/streams/eth-usd",
+            ),
+            _row(
+                market_id="eth-up-down",
+                outcome_id="Down",
+                best_bid=0.49,
+                best_ask=0.50,
+                relation_group="eth-updown-5m",
+                rules_source="https://data.chain.link/streams/eth-usd",
+            ),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert no_edge["candidate_count"] == 0
+    assert no_edge["no_edge_count"] == 1
+    assert no_edge["no_edge_rows"][0]["constraint_type"] == "binary_complement_underround"
+    assert no_edge["no_edge_reason_counts"] == {"true_no_constraint_violation_after_costs": 1}
+
+    candidate = build_polymarket_constraint_graph_artifact(
+        cycle_id=216,
+        rows=[
+            _row(
+                market_id="eth-up-down",
+                outcome_id="Up",
+                best_bid=0.45,
+                best_ask=0.46,
+                relation_group="eth-updown-5m",
+                rules_source="https://data.chain.link/streams/eth-usd",
+            ),
+            _row(
+                market_id="eth-up-down",
+                outcome_id="Down",
+                best_bid=0.42,
+                best_ask=0.43,
+                relation_group="eth-updown-5m",
+                rules_source="https://data.chain.link/streams/eth-usd",
+            ),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert candidate["candidate_count"] == 1
+    row = candidate["candidates"][0]
+    assert row["constraint_type"] == "binary_complement_underround"
+    assert row["expected_edge_after_costs_bps"] == 1100.0
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+
+
+def test_constraint_graph_blocks_binary_complement_pairs_without_rules_provenance() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=217,
+        rows=[
+            _row(market_id="eth-up-down", outcome_id="Up", best_bid=0.45, best_ask=0.46, relation_group="eth-updown-5m", rules_source=""),
+            _row(market_id="eth-up-down", outcome_id="Down", best_bid=0.42, best_ask=0.43, relation_group="eth-updown-5m", rules_source=""),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocked_rows"][0]["constraint_type"] == "binary_complement_underround"
+    assert artifact["blocker_counts"] == {"missing_rules_provenance": 1}
+
+
+def test_constraint_graph_blocks_binary_complement_without_exact_binary_pair_evidence() -> None:
+    artifact = build_polymarket_constraint_graph_artifact(
+        cycle_id=218,
+        rows=[
+            _row(
+                market_id="market-a",
+                outcome_id="Team A",
+                best_bid=0.45,
+                best_ask=0.46,
+                relation_group="shared-event-group",
+                rules_source="Official League Result",
+            ),
+            _row(
+                market_id="market-b",
+                outcome_id="Team B",
+                best_bid=0.42,
+                best_ask=0.43,
+                relation_group="shared-event-group",
+                rules_source="Official League Result",
+            ),
+        ],
+        min_edge_bps=100.0,
+    )
+
+    assert artifact["candidate_count"] == 0
+    assert artifact["blocked_count"] == 1
+    assert artifact["blocked_rows"][0]["constraint_type"] == "binary_complement_underround"
+    assert artifact["blocker_counts"] == {"constraint_not_exact": 1}
+
+
 def test_constraint_graph_blocks_basket_with_missing_executable_price() -> None:
     artifact = build_polymarket_constraint_graph_artifact(
         cycle_id=203,
