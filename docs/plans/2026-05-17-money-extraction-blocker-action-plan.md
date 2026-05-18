@@ -729,6 +729,31 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The plan no longer lets a failed residual repair proof/disproof quietly continue as another repair treadmill. It either waits for a valid proof, routes a pass to paper-only review, or kills the current direction and demands bounded alternate-family discovery evidence.
 
+### Task 26: Materialize bounded alternate-family discovery experiment package
+
+**Status:** implemented in PR #34 as the first post-kill discovery slice.
+
+**Premortem frame:** If this failed, it would be because “alternate family discovery” became another vague label: the analyzer would say to discover something new, but no package would prove whether a new non-quarantined family artifact exists, whether it produced five strict candidates, or whether hostile source fields leaked into paper/live authorization. The most dangerous failure would be treating broad same-venue rows or an empty alpha-map summary as proof that the system found a new edge.
+
+**Decision:** Add an explicit fail-closed `bounded_alternate_family_discovery_experiment_package`. It consumes the kill/alternate decision plus the prediction-market alpha-map summary and only counts alternate candidates when they are new/non-quarantined and pass the same strict row checks required by the residual proof/disproof gate. With the current real artifacts there is no alpha-map artifact, so the correct next action is to generate bounded prediction-market alpha-map candidate families offline, not to trade or sample again.
+
+**Implemented evidence:**
+
+- Added `bounded_alternate_family_discovery_experiment_package` with:
+  - `schema_version=bounded_alternate_family_discovery_experiment_package_v1`;
+  - `status=blocked_no_alternate_family_artifact` on the current real snapshot;
+  - `required_next_action=generate_bounded_prediction_market_alpha_map_candidate_families_offline`;
+  - `minimum_new_family_candidate_count=5`;
+  - `alternate_family_candidate_count=0`;
+  - `paper_candidate_pool_additions_ready_count=0`;
+  - `candidate_shortfall_after_alternate_discovery=5`.
+- The package rejects reuse of blocked family/segment keys from the kill decision.
+- Candidate rows are fail-closed unless they include family/segment identity plus strict FV revalidation, positive after-cost edge, executable payload, quote freshness, fee provenance, capacity, and valid order fields.
+- `money_extraction_blocker_plan.required_next_action` now routes past the generic kill decision into the concrete alpha-map generation action.
+- Package-level and row-level paper/live/runtime/funding flags remain false.
+
+**Acceptance:** The current direction is now killed and the next implementation lane is concrete: generate bounded prediction-market alpha-map candidate families offline, then require at least five strict new candidates before any paper-only review boundary. The current snapshot still proves no edge; it only defines the next falsifiable discovery experiment.
+
 ---
 
 ## Premortem

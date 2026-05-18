@@ -3782,6 +3782,143 @@ def _build_kill_or_alternate_family_discovery_decision_package(
     }
 
 
+def _alternate_family_source_rows(prediction_market_alpha_map: Mapping[str, Any]) -> list[Any]:
+    for key in ("candidate_rows", "rows", "candidates"):
+        value = prediction_market_alpha_map.get(key)
+        if isinstance(value, list):
+            return value
+    shortlist = prediction_market_alpha_map.get("paper_review_shortlist")
+    if isinstance(shortlist, Mapping):
+        value = shortlist.get("candidates")
+        if isinstance(value, list):
+            return value
+    return []
+
+
+def _alternate_family_discovery_row(
+    raw: Mapping[str, Any],
+    *,
+    blocked_family_keys: set[str],
+    blocked_segment_keys: set[str],
+) -> dict[str, Any]:
+    row = _proof_disproof_candidate_addition_row(raw)
+    blockers = list(_string_list(row.get("blockers", [])))
+    family = _strict_text(row.get("family"))
+    segment = _strict_text(row.get("segment"))
+    if not family:
+        blockers.append("family_missing")
+    if family and family in blocked_family_keys:
+        blockers.append("blocked_reuse_family")
+    if segment and segment in blocked_segment_keys:
+        blockers.append("blocked_reuse_segment")
+    if not segment:
+        blockers.append("segment_missing")
+    row["blockers"] = sorted(set(blockers))
+    row["candidate_pool_addition_ready"] = not row["blockers"]
+    row["alternate_family_candidate_ready"] = row["candidate_pool_addition_ready"]
+    row["advisory_only"] = True
+    row["not_for_runtime_policy"] = True
+    row["runtime_policy_eligible"] = False
+    row["runtime_policy_changed"] = False
+    row["paper_execution_authorized"] = False
+    row["live_execution_authorized"] = False
+    row["ready_for_live_submit"] = False
+    row["ready_to_load_funds"] = False
+    row["trading_ready"] = False
+    return row
+
+
+def _build_bounded_alternate_family_discovery_experiment_package(
+    *,
+    kill_or_alternate_family_discovery_decision_package: Mapping[str, Any],
+    prediction_market_alpha_map: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    blocked_family_keys = set(_string_list(kill_or_alternate_family_discovery_decision_package.get("blocked_reuse_family_keys", [])))
+    blocked_segment_keys = set(_string_list(kill_or_alternate_family_discovery_decision_package.get("blocked_reuse_segment_keys", [])))
+    minimum_count = _as_int(kill_or_alternate_family_discovery_decision_package, "minimum_new_family_candidate_count")
+    if minimum_count <= 0:
+        minimum_count = 5
+    artifact_present = prediction_market_alpha_map.get("artifact_present") is True
+    rows: list[dict[str, Any]] = []
+    candidate_rows = _alternate_family_source_rows(prediction_market_alpha_map) if artifact_present else []
+    for raw in candidate_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        rows.append(
+            _alternate_family_discovery_row(
+                raw,
+                blocked_family_keys=blocked_family_keys,
+                blocked_segment_keys=blocked_segment_keys,
+            )
+        )
+    ready_count = sum(1 for row in rows if row.get("candidate_pool_addition_ready") is True)
+    blockers: list[str] = []
+    not_selected = (
+        kill_or_alternate_family_discovery_decision_package.get("decision")
+        != "run_bounded_alternate_family_discovery_experiment"
+    )
+    if not_selected:
+        blockers.append("alternate_family_discovery_not_selected")
+    if not artifact_present:
+        blockers.append("alternate_family_artifact_missing")
+    if artifact_present and not rows:
+        blockers.append("alternate_family_candidate_rows_missing")
+    missing_reprobe_context = _as_int(broad_same_venue_reprobe, "candidate_count") <= 0
+    if missing_reprobe_context:
+        blockers.append("same_venue_reprobe_candidate_context_missing")
+    if not_selected or not artifact_present or missing_reprobe_context:
+        ready_count = 0
+    shortfall = max(0, minimum_count - ready_count)
+    if shortfall > 0:
+        blockers.append("alternate_family_candidate_pool_shortfall")
+
+    if not artifact_present:
+        status = "blocked_no_alternate_family_artifact"
+        required_next_action = "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    elif not_selected:
+        status = "blocked_alternate_family_discovery_not_selected"
+        required_next_action = "run_bounded_alternate_family_discovery_experiment"
+    elif missing_reprobe_context:
+        status = "blocked_same_venue_reprobe_candidate_context_missing"
+        required_next_action = "restore_same_venue_reprobe_context_before_alternate_family_review"
+    elif ready_count >= minimum_count:
+        status = "passed_pending_paper_only_review_boundary"
+        required_next_action = "route_alternate_family_candidates_to_paper_only_review_boundary"
+    else:
+        status = "blocked_alternate_family_candidate_pool_shortfall"
+        required_next_action = "repair_or_expand_alternate_family_candidates_before_paper_review"
+
+    bounded_limit = max(0, int(limit))
+    return {
+        "version": 1,
+        "schema_version": "bounded_alternate_family_discovery_experiment_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": prediction_market_alpha_map.get("schema_version"),
+        "artifact_present": artifact_present,
+        "minimum_new_family_candidate_count": minimum_count,
+        "alternate_family_candidate_count": len(rows),
+        "paper_candidate_pool_additions_ready_count": ready_count,
+        "candidate_shortfall_after_alternate_discovery": shortfall,
+        "blocked_reuse_family_keys": sorted(blocked_family_keys),
+        "blocked_reuse_segment_keys": sorted(blocked_segment_keys),
+        "blockers": list(dict.fromkeys(blockers)),
+        "current_residual_direction_decision": kill_or_alternate_family_discovery_decision_package.get("decision"),
+        "rows": rows[:bounded_limit],
+    }
+
+
 def _paper_canary_row(row: Any) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {
@@ -5711,6 +5848,7 @@ def _build_money_extraction_blocker_plan(
     non_quarantined_recalibration_residual_gap_repair_package: Mapping[str, Any] | None = None,
     non_quarantined_residual_gap_repair_proof_disproof_package: Mapping[str, Any] | None = None,
     kill_or_alternate_family_discovery_decision_package: Mapping[str, Any] | None = None,
+    bounded_alternate_family_discovery_experiment_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -5783,6 +5921,13 @@ def _build_money_extraction_blocker_plan(
     )
     kill_or_alternate_action = str(kill_or_alternate_decision.get("required_next_action") or "")
     kill_or_alternate_active = bool(kill_or_alternate_decision.get("decision"))
+    bounded_alternate_discovery = (
+        bounded_alternate_family_discovery_experiment_package
+        if isinstance(bounded_alternate_family_discovery_experiment_package, Mapping)
+        else {}
+    )
+    bounded_alternate_action = str(bounded_alternate_discovery.get("required_next_action") or "")
+    bounded_alternate_active = bool(bounded_alternate_discovery.get("status"))
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -5857,6 +6002,14 @@ def _build_money_extraction_blocker_plan(
         and kill_or_alternate_action
     ):
         paper_pnl_next_action = kill_or_alternate_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and bounded_alternate_active
+        and bounded_alternate_action
+    ):
+        paper_pnl_next_action = bounded_alternate_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -5990,6 +6143,19 @@ def _build_money_extraction_blocker_plan(
                     "residual_repair_continuation_allowed"
                 )
                 is True,
+                "alternate_family_discovery_status": bounded_alternate_discovery.get("status"),
+                "alternate_family_discovery_candidate_count": _as_int(
+                    bounded_alternate_discovery,
+                    "alternate_family_candidate_count",
+                ),
+                "alternate_family_discovery_ready_count": _as_int(
+                    bounded_alternate_discovery,
+                    "paper_candidate_pool_additions_ready_count",
+                ),
+                "alternate_family_discovery_shortfall": _as_int(
+                    bounded_alternate_discovery,
+                    "candidate_shortfall_after_alternate_discovery",
+                ),
             },
             "blockers": paper_pnl_blockers,
             "next_action": paper_pnl_next_action,
@@ -6968,6 +7134,15 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             cross_venue_ev=cross_venue_ev,
         )
     )
+    bounded_alternate_family_discovery_experiment_package = (
+        _build_bounded_alternate_family_discovery_experiment_package(
+            kill_or_alternate_family_discovery_decision_package=(
+                kill_or_alternate_family_discovery_decision_package
+            ),
+            prediction_market_alpha_map=prediction_market_alpha_map,
+            broad_same_venue_reprobe=broad_same_venue_reprobe,
+        )
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -7017,6 +7192,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         kill_or_alternate_family_discovery_decision_package=(
             kill_or_alternate_family_discovery_decision_package
+        ),
+        bounded_alternate_family_discovery_experiment_package=(
+            bounded_alternate_family_discovery_experiment_package
         ),
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
@@ -7117,6 +7295,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         "kill_or_alternate_family_discovery_decision_package": (
             kill_or_alternate_family_discovery_decision_package
+        ),
+        "bounded_alternate_family_discovery_experiment_package": (
+            bounded_alternate_family_discovery_experiment_package
         ),
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,

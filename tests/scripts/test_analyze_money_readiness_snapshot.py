@@ -4475,6 +4475,168 @@ def test_kill_or_alternate_family_decision_blocks_more_residual_repair_after_fai
     assert package["ready_to_load_funds"] is False
 
 
+def test_alternate_family_discovery_package_blocks_without_new_alpha_map_artifact() -> None:
+    module = _load_module()
+    package = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "blocked_reuse_family_keys": ["semantic_title_rules_divergence_monitor"],
+            "blocked_reuse_segment_keys": ["semantic_title_rules_divergence_monitor@1"],
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        broad_same_venue_reprobe={"candidate_count": 10, "rows": []},
+    )
+
+    assert package["schema_version"] == "bounded_alternate_family_discovery_experiment_package_v1"
+    assert package["status"] == "blocked_no_alternate_family_artifact"
+    assert package["required_next_action"] == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    assert package["alternate_family_candidate_count"] == 0
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_alternate_discovery"] == 5
+    assert "alternate_family_artifact_missing" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["ready_to_load_funds"] is False
+
+
+def test_alternate_family_discovery_requires_new_non_quarantined_strict_rows() -> None:
+    module = _load_module()
+    rows = [
+        {
+            "candidate_key": f"alt-{idx}",
+            "family": "constraint_graph_timestamp_parity",
+            "segment": f"constraint_graph_timestamp_parity@{idx}",
+            "market_id": f"market-{idx}",
+            "token_id": f"token-{idx}",
+            "side": "YES",
+            "limit_price": 0.41,
+            "notional_usd": 5,
+            "strict_fv_revalidated": True,
+            "after_cost_edge_revalidated": True,
+            "positive_after_cost_edge": True,
+            "executable_payload_ready": True,
+            "quote_freshness_ready": True,
+            "fee_provenance_ready": True,
+            "capacity_ready": True,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        }
+        for idx in range(5)
+    ]
+    package = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "blocked_reuse_family_keys": ["semantic_title_rules_divergence_monitor"],
+            "blocked_reuse_segment_keys": ["semantic_title_rules_divergence_monitor@1"],
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "passed_pending_paper_only_review_boundary"
+    assert package["required_next_action"] == "route_alternate_family_candidates_to_paper_only_review_boundary"
+    assert package["alternate_family_candidate_count"] == 5
+    assert package["paper_candidate_pool_additions_ready_count"] == 5
+    assert package["candidate_shortfall_after_alternate_discovery"] == 0
+    assert package["rows"][0]["candidate_pool_addition_ready"] is True
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+
+    blocked = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "blocked_reuse_family_keys": ["semantic_title_rules_divergence_monitor"],
+            "blocked_reuse_segment_keys": ["constraint_graph_timestamp_parity@0"],
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows[:1]},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert blocked["status"] == "blocked_alternate_family_candidate_pool_shortfall"
+    assert blocked["paper_candidate_pool_additions_ready_count"] == 0
+    assert "blocked_reuse_segment" in blocked["rows"][0]["blockers"]
+
+    no_artifact_with_rows = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert no_artifact_with_rows["status"] == "blocked_no_alternate_family_artifact"
+    assert no_artifact_with_rows["alternate_family_candidate_count"] == 0
+    assert no_artifact_with_rows["paper_candidate_pool_additions_ready_count"] == 0
+    assert no_artifact_with_rows["candidate_shortfall_after_alternate_discovery"] == 5
+
+    not_selected = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "defer_to_paper_only_review_boundary",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert not_selected["status"] == "blocked_alternate_family_discovery_not_selected"
+    assert not_selected["paper_candidate_pool_additions_ready_count"] == 0
+    assert "alternate_family_discovery_not_selected" in not_selected["blockers"]
+
+    missing_context = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 0},
+    )
+    assert missing_context["status"] == "blocked_same_venue_reprobe_candidate_context_missing"
+    assert missing_context["paper_candidate_pool_additions_ready_count"] == 0
+    assert "same_venue_reprobe_candidate_context_missing" in missing_context["blockers"]
+
+
+def test_money_extraction_plan_routes_alternate_family_discovery_package_over_decision() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "required_next_action": "run_bounded_alternate_family_discovery_experiment",
+            "current_direction_kill_recommended": True,
+            "residual_repair_continuation_allowed": False,
+        },
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "alternate_family_candidate_count": 0,
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_alternate_discovery": 5,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    assert paper_track["evidence"]["alternate_family_discovery_status"] == "blocked_no_alternate_family_artifact"
+    assert paper_track["evidence"]["alternate_family_discovery_candidate_count"] == 0
+    assert paper_track["evidence"]["alternate_family_discovery_shortfall"] == 5
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
 def test_money_extraction_plan_routes_kill_or_alternate_family_decision_over_failed_proof_disproof() -> None:
     module = _load_module()
     plan = module._build_money_extraction_blocker_plan(
