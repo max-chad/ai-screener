@@ -1829,6 +1829,7 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
                 rows.append(_same_venue_reprobe_strict_repair_row(raw))
     repair_bucket_counts = _int_count_dict(same_venue_reprobe_repair_queue, "repair_bucket_counts")
     repair_track_counts: dict[str, int] = {}
+    deferred_repair_track_counts: dict[str, int] = {}
     if repair_bucket_counts.get("missing_requested_notional", 0) > 0:
         repair_track_counts["requested_notional_materialization"] = repair_bucket_counts["missing_requested_notional"]
     if repair_bucket_counts.get("missing_strict_fv_linkage", 0) > 0:
@@ -1844,12 +1845,25 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
             "non_positive_after_cost_edge"
         ]
     candidate_pool_after_spread_filter_count = sum(1 for row in rows if row.get("candidate_pool_survives_spread_filter") is True)
+    all_rows_blocked_by_spread = bool(rows) and candidate_pool_after_spread_filter_count == 0
+    if all_rows_blocked_by_spread:
+        deferred_repair_track_counts = {
+            key: value
+            for key, value in repair_track_counts.items()
+            if key != "spread_filter_or_fresh_reprobe"
+        }
+        repair_track_counts = {
+            "spread_filter_or_fresh_reprobe": repair_bucket_counts.get("wide_spread", len(rows))
+        }
     if not selected_by_alpha_frontier:
         status = "blocked_same_venue_reprobe_repair_not_selected_by_alpha_frontier"
         required_next_action = "route_alpha_frontier_to_same_venue_reprobe_before_repair_package"
     elif not rows:
         status = "blocked_no_same_venue_reprobe_repair_rows"
         required_next_action = "collect_or_rebuild_same_venue_reprobe_repair_queue"
+    elif all_rows_blocked_by_spread:
+        status = "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair"
+        required_next_action = "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
     elif repair_track_counts:
         status = "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
         required_next_action = "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
@@ -1878,6 +1892,7 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         "positive_after_cost_edge_count": _as_int(same_venue_reprobe_repair_queue, "positive_after_cost_edge_count"),
         "repair_bucket_counts": repair_bucket_counts,
         "repair_track_counts": repair_track_counts,
+        "deferred_repair_track_counts": deferred_repair_track_counts,
         "repair_track_count": len(repair_track_counts),
         "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
         "rows": rows[: max(0, int(limit))],
@@ -7069,6 +7084,9 @@ def _build_money_extraction_blocker_plan(
     if same_venue_fill_reasons:
         same_venue_blockers["fill_realism_blocker_counts"] = same_venue_fill_reasons
     same_venue_status = "cleared" if same_venue_positive_count > 0 else "blocked"
+    same_venue_next_action = "promote_only_through_paper_review_boundary"
+    if same_venue_status == "blocked":
+        same_venue_next_action = same_venue_strict_repair_action or "repair_reprobe_requested_notional_and_strict_fv_linkage"
 
     exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
     cross_venue_ev_available = _as_int(cross_venue_ev, "ev_available_count")
@@ -7249,9 +7267,7 @@ def _build_money_extraction_blocker_plan(
                 "positive_after_cost_edge_count": same_venue_positive_count,
             },
             "blockers": same_venue_blockers,
-            "next_action": "repair_reprobe_requested_notional_and_strict_fv_linkage"
-            if same_venue_status == "blocked"
-            else "promote_only_through_paper_review_boundary",
+            "next_action": same_venue_next_action,
         },
         {
             "id": "cross_venue_locked_arbitrage",

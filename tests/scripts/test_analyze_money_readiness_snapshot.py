@@ -3132,6 +3132,84 @@ def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_bundles_par
 
 
 
+def test_money_extraction_plan_same_venue_track_uses_zero_spread_survivor_route() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "same_venue_reprobe"},
+        paper_pnl_lcb_review_package={"pnl_lcb_passed": True},
+        fresh_paper_sample_expansion_diagnostics={},
+        fresh_payload_candidate_expansion_plan={},
+        paper_candidate_quality_repair_plan={},
+        post_quarantine_candidate_pool_repair_package={},
+        non_quarantined_family_offline_recalibration_package={},
+        non_quarantined_family_offline_recalibration_experiment_results_package={},
+        non_quarantined_recalibration_residual_gap_repair_package={},
+        non_quarantined_residual_gap_repair_proof_disproof_package={},
+        kill_or_alternate_family_discovery_decision_package={},
+        bounded_alternate_family_discovery_experiment_package={},
+        bounded_prediction_market_alpha_map_generation_package={},
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair",
+            "required_next_action": "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair",
+        },
+        constraint_graph_resolution_source_provenance_repair_package={},
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "positive_after_cost_edge_count": 0,
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 10},
+        },
+        cross_venue_outcome_arbitrage={},
+        cross_venue_ev={},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    same_venue_track = next(track for track in plan["tracks"] if track["id"] == "same_venue_reprobe")
+    assert same_venue_track["next_action"] == "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+    assert plan["required_next_action"] == "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+
+
+
+def test_same_venue_strict_repair_prioritizes_fresh_spread_reprobe_when_no_candidates_survive_spread() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {
+                "missing_requested_notional": 2,
+                "missing_strict_fv_linkage": 2,
+                "wide_spread": 2,
+            },
+            "repair_rows": [
+                {"candidate_key": "wide-a", "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage", "wide_spread"], "spread_bps": 900.0},
+                {"candidate_key": "wide-b", "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage", "wide_spread"], "spread_bps": 1100.0},
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+    )
+
+    assert package["candidate_pool_after_spread_filter_count"] == 0
+    assert package["status"] == "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair"
+    assert package["required_next_action"] == "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+    assert package["repair_track_counts"] == {"spread_filter_or_fresh_reprobe": 2}
+    assert package["deferred_repair_track_counts"] == {
+        "requested_notional_materialization": 2,
+        "strict_fv_linkage_materialization": 2,
+    }
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+
 def test_same_venue_after_repair_revalidation_blocks_until_strict_repair_complete() -> None:
     module = _load_module()
 
