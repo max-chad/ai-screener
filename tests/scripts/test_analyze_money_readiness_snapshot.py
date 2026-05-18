@@ -3132,6 +3132,95 @@ def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_bundles_par
 
 
 
+def test_same_venue_after_repair_revalidation_blocks_until_strict_repair_complete() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_after_repair_revalidation_package(
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair",
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+            "candidate_count": 10,
+            "candidate_pool_after_spread_filter_count": 3,
+            "repair_track_counts": {
+                "requested_notional_materialization": 10,
+                "strict_fv_linkage_materialization": 10,
+                "spread_filter_or_fresh_reprobe": 4,
+            },
+            "rows": [
+                {
+                    "candidate_key": "tight-but-unrepaired",
+                    "candidate_pool_survives_spread_filter": True,
+                    "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "same_venue_after_repair_revalidation_package_v1"
+    assert package["status"] == "blocked_pending_strict_repair_before_revalidation"
+    assert package["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    assert package["candidate_pool_after_spread_filter_count"] == 3
+    assert package["revalidation_candidate_count"] == 0
+    assert package["positive_after_cost_revalidated_count"] == 0
+    assert package["blockers"] == [
+        "requested_notional_materialization_pending",
+        "strict_fv_linkage_materialization_pending",
+        "spread_filter_or_fresh_reprobe_pending",
+    ]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["ready_for_live_submit"] is False
+
+
+
+def test_money_printing_readiness_report_is_zero_until_edge_paper_and_authorization_all_pass() -> None:
+    module = _load_module()
+
+    report = module._build_money_printing_readiness_report(
+        existential_monetization_status={
+            "verdict": "PAUSE_AND_PROVE",
+            "monetizable_alpha_status": "unproven",
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+        },
+        money_extraction_blocker_plan={"required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"},
+        effective_paper_pnl_lcb_review_package={
+            "pnl_lcb_passed": False,
+            "mean_paper_pnl": -0.03,
+            "median_paper_pnl": -0.02,
+            "lower_confidence_bound": -0.06,
+            "paper_pnl_sample_count": 10,
+        },
+        same_venue_after_repair_revalidation_package={
+            "status": "blocked_pending_strict_repair_before_revalidation",
+            "positive_after_cost_revalidated_count": 0,
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+        },
+        live_submit_approval_boundary_package={"ready_for_live_submit": True, "live_execution_authorized": True},
+        funding_approval_boundary_package={"ready_to_load_funds": True},
+    )
+
+    assert report["schema_version"] == "money_printing_readiness_report_v1"
+    assert report["verdict"] == "NOT_READY_PAUSE_AND_PROVE"
+    assert report["money_printing_ready"] is False
+    assert report["readiness_percent"] == 0
+    assert report["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    assert report["blockers"] == [
+        "monetizable_alpha_unproven",
+        "same_venue_after_cost_revalidation_not_ready",
+        "paper_pnl_lcb_failed",
+        "live_submit_not_authorized",
+        "funding_not_authorized",
+    ]
+    assert report["paper_execution_authorized"] is False
+    assert report["live_execution_authorized"] is False
+    assert report["ready_for_live_submit"] is False
+    assert report["ready_to_load_funds"] is False
+
+
+
 def test_strict_fv_promotion_candidate_verification_stays_fail_closed() -> None:
     module = _load_module()
 

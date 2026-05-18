@@ -1884,6 +1884,162 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
     }
 
 
+def _same_venue_after_repair_revalidation_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    clean = _same_venue_reprobe_strict_repair_row(row)
+    blockers: list[str] = []
+    if clean["candidate_pool_survives_spread_filter"] is not True:
+        blockers.append("spread_filter_failed")
+    if clean["requested_notional"] is None or clean["requested_notional"] <= 0.0:
+        blockers.append("requested_notional_missing")
+    if "missing_strict_fv_linkage" in clean["repair_buckets"]:
+        blockers.append("strict_fv_linkage_missing")
+    if "missing_or_sloppy_cost_inputs" in clean["repair_buckets"]:
+        blockers.append("cost_inputs_missing")
+    if "low_capacity" in clean["repair_buckets"]:
+        blockers.append("capacity_insufficient")
+    if "non_positive_after_cost_edge" in clean["repair_buckets"]:
+        blockers.append("non_positive_after_cost_edge")
+    clean["after_repair_revalidation_blockers"] = blockers
+    clean["after_cost_revalidation_ready"] = not blockers
+    clean["positive_after_cost_revalidated"] = False
+    clean["paper_execution_authorized"] = False
+    clean["live_execution_authorized"] = False
+    clean["runtime_policy_eligible"] = False
+    return clean
+
+
+def _build_same_venue_after_repair_revalidation_package(
+    *,
+    same_venue_reprobe_strict_fv_notional_spread_repair_package: Mapping[str, Any],
+    limit: int = 5,
+) -> dict[str, Any]:
+    strict_status = str(same_venue_reprobe_strict_fv_notional_spread_repair_package.get("status") or "")
+    repair_track_counts = _int_count_dict(
+        same_venue_reprobe_strict_fv_notional_spread_repair_package,
+        "repair_track_counts",
+    )
+    pending_blockers: list[str] = []
+    pending_by_track = {
+        "requested_notional_materialization": "requested_notional_materialization_pending",
+        "strict_fv_linkage_materialization": "strict_fv_linkage_materialization_pending",
+        "fee_slippage_cost_input_repair": "fee_slippage_cost_input_repair_pending",
+        "spread_filter_or_fresh_reprobe": "spread_filter_or_fresh_reprobe_pending",
+        "capacity_or_notional_repair": "capacity_or_notional_repair_pending",
+        "non_positive_after_cost_drop_or_recompute": "non_positive_after_cost_drop_or_recompute_pending",
+    }
+    for track, blocker in pending_by_track.items():
+        if repair_track_counts.get(track, 0) > 0:
+            pending_blockers.append(blocker)
+
+    raw_rows = same_venue_reprobe_strict_fv_notional_spread_repair_package.get("rows", [])
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw_rows, list):
+        for raw in raw_rows:
+            if isinstance(raw, Mapping):
+                rows.append(_same_venue_after_repair_revalidation_row(raw))
+    ready_rows = [row for row in rows if row.get("after_cost_revalidation_ready") is True]
+    if strict_status != "ready_for_same_venue_after_cost_edge_revalidation" or pending_blockers:
+        status = "blocked_pending_strict_repair_before_revalidation"
+        required_next_action = str(
+            same_venue_reprobe_strict_fv_notional_spread_repair_package.get("required_next_action")
+            or "complete_same_venue_strict_repair_before_after_cost_revalidation"
+        )
+        revalidation_count = 0
+    elif ready_rows:
+        status = "blocked_pending_after_cost_ev_recompute"
+        required_next_action = "recompute_same_venue_after_cost_ev_for_repaired_candidates"
+        revalidation_count = len(ready_rows)
+    else:
+        status = "failed_no_same_venue_candidates_survive_revalidation_terms"
+        required_next_action = "kill_same_venue_reprobe_family_or_expand_next_alpha_family_offline"
+        revalidation_count = 0
+    return {
+        "version": 1,
+        "schema_version": "same_venue_after_repair_revalidation_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "source_schema_version": same_venue_reprobe_strict_fv_notional_spread_repair_package.get("schema_version"),
+        "strict_repair_status": strict_status,
+        "candidate_count": _as_int(same_venue_reprobe_strict_fv_notional_spread_repair_package, "candidate_count"),
+        "candidate_pool_after_spread_filter_count": _as_int(
+            same_venue_reprobe_strict_fv_notional_spread_repair_package,
+            "candidate_pool_after_spread_filter_count",
+        ),
+        "revalidation_candidate_count": revalidation_count,
+        "positive_after_cost_revalidated_count": 0,
+        "blockers": pending_blockers,
+        "rows": rows[: max(0, int(limit))],
+    }
+
+
+def _build_money_printing_readiness_report(
+    *,
+    existential_monetization_status: Mapping[str, Any],
+    money_extraction_blocker_plan: Mapping[str, Any],
+    effective_paper_pnl_lcb_review_package: Mapping[str, Any],
+    same_venue_after_repair_revalidation_package: Mapping[str, Any],
+    live_submit_approval_boundary_package: Mapping[str, Any],
+    funding_approval_boundary_package: Mapping[str, Any],
+) -> dict[str, Any]:
+    blockers: list[str] = []
+    if existential_monetization_status.get("monetizable_alpha_status") != "paper_review_evidence_exists_not_live_ready":
+        blockers.append("monetizable_alpha_unproven")
+    if _as_int(same_venue_after_repair_revalidation_package, "positive_after_cost_revalidated_count") <= 0:
+        blockers.append("same_venue_after_cost_revalidation_not_ready")
+    if effective_paper_pnl_lcb_review_package.get("pnl_lcb_passed") is not True:
+        blockers.append("paper_pnl_lcb_failed")
+    blockers.append("live_submit_not_authorized")
+    blockers.append("funding_not_authorized")
+    required_next_action = str(
+        same_venue_after_repair_revalidation_package.get("required_next_action")
+        or existential_monetization_status.get("required_next_action")
+        or money_extraction_blocker_plan.get("required_next_action")
+        or "continue_pause_and_prove"
+    )
+    return {
+        "version": 1,
+        "schema_version": "money_printing_readiness_report_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "money_printing_ready": False,
+        "verdict": "NOT_READY_PAUSE_AND_PROVE",
+        "readiness_percent": 0,
+        "required_next_action": required_next_action,
+        "blockers": list(dict.fromkeys(blockers)),
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "paper_lcb": {
+            "pnl_lcb_passed": effective_paper_pnl_lcb_review_package.get("pnl_lcb_passed") is True,
+            "paper_pnl_sample_count": _as_int(effective_paper_pnl_lcb_review_package, "paper_pnl_sample_count"),
+            "mean_paper_pnl": _snapshot_finite_float(effective_paper_pnl_lcb_review_package.get("mean_paper_pnl")),
+            "median_paper_pnl": _snapshot_finite_float(effective_paper_pnl_lcb_review_package.get("median_paper_pnl")),
+            "lower_confidence_bound": _snapshot_finite_float(
+                effective_paper_pnl_lcb_review_package.get("lower_confidence_bound")
+            ),
+        },
+        "same_venue_revalidation_status": same_venue_after_repair_revalidation_package.get("status"),
+        "positive_after_cost_revalidated_count": _as_int(
+            same_venue_after_repair_revalidation_package,
+            "positive_after_cost_revalidated_count",
+        ),
+        "operator_summary": "0% ready: no monetizable alpha is proven, paper PnL LCB is negative, and live/funding stay unauthorized.",
+    }
+
+
 def _repair_family_from_segment(row: Mapping[str, Any]) -> str:
     family = str(row.get("family") or "").strip()
     if family:
@@ -8316,6 +8472,11 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             ),
         )
     )
+    same_venue_after_repair_revalidation_package = _build_same_venue_after_repair_revalidation_package(
+        same_venue_reprobe_strict_fv_notional_spread_repair_package=(
+            same_venue_reprobe_strict_fv_notional_spread_repair_package
+        ),
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -8402,6 +8563,14 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         polymarket_constraint_graph=polymarket_constraint_graph,
         prediction_market_alpha_map=prediction_market_alpha_map,
         same_venue_reprobe_repair_queue=same_venue_reprobe_repair_queue,
+    )
+    money_printing_readiness_report = _build_money_printing_readiness_report(
+        existential_monetization_status=existential_monetization_status,
+        money_extraction_blocker_plan=money_extraction_blocker_plan,
+        effective_paper_pnl_lcb_review_package=effective_paper_pnl_lcb_review_package,
+        same_venue_after_repair_revalidation_package=same_venue_after_repair_revalidation_package,
+        live_submit_approval_boundary_package=live_submit_approval_boundary_package,
+        funding_approval_boundary_package=funding_approval_boundary_package,
     )
     plan_compliance = _build_plan_compliance(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
@@ -8516,6 +8685,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "same_venue_reprobe_strict_fv_notional_spread_repair_package": (
             same_venue_reprobe_strict_fv_notional_spread_repair_package
         ),
+        "same_venue_after_repair_revalidation_package": same_venue_after_repair_revalidation_package,
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
         "paper_pnl_lcb_history_review_package": paper_pnl_lcb_history_review_package,
@@ -8526,6 +8696,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         "live_submit_approval_boundary_package": live_submit_approval_boundary_package,
         "money_extraction_blocker_plan": money_extraction_blocker_plan,
         "existential_monetization_status": existential_monetization_status,
+        "money_printing_readiness_report": money_printing_readiness_report,
         "plan_compliance": plan_compliance,
         "prediction_market_alpha_map": prediction_market_alpha_map,
         "single_venue_economics_governance_funnel": single_venue_economics_governance_funnel,
