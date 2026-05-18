@@ -880,6 +880,28 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The next edge-proof action is now explicit and auditable instead of hidden inside generic blocker counts. The artifact remains advisory-only and forces paper/live authorization false.
 
+### Task 32: Reduce resolution-risk proof only for named sources
+
+**Status:** implemented in PR #34 as a fail-closed resolution-source proof slice.
+
+**Premortem frame:** If this failed, we would either keep saying “risk terms missing” even when a named resolution source is already present, or worse, let generic labels like `official source`/`public API` count as proof. The dangerous failure is paper-review readiness fabricated from vague resolution provenance.
+
+**Decision:** Propagate conservative resolution-source evidence from constraint-graph candidates into alpha-map, but only when the source field itself names a concrete source. Generic source labels stay blocked.
+
+**Implemented evidence:**
+
+- Constraint-graph candidates now carry resolution-source evidence:
+  - named concrete sources such as `Coinbase BTC-USD index` → `resolution_risk_status=clear`;
+  - generic labels such as `official source`, `public`, `public API`, `credible reporting`, or internal generic rules placeholders → `resolution_risk_status=blocked` with `resolution_source_blocker=generic_resolution_source`.
+- Alpha-map risk blockers are now granular:
+  - `missing_resolution_risk_term`;
+  - `missing_manipulation_risk_term`;
+  - `missing_mnpi_sensitive_source_risk_term`;
+  - compatibility aggregate `missing_risk_terms` remains.
+- `required_proof_terms` can now shrink accurately: a named resolution source removes only `resolution_risk`; it does not clear manipulation or fill replay.
+
+**Acceptance:** We made real progress toward edge proof without weakening safety: named source evidence can burn one blocker, generic prose cannot, and paper/live authorization remains false.
+
 ---
 
 ## Premortem

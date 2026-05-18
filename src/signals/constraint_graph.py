@@ -249,6 +249,7 @@ def _evaluate_basket(
         "expected_edge_after_costs_bps": round(edge_bps, 6),
         "price_source": "best_bid_ask_depth",
         "public_source_provenance": "polymarket_gamma_event",
+        **_resolution_source_evidence(rows),
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "paper_execution_authorized": False,
@@ -305,6 +306,7 @@ def _evaluate_threshold_monotonicity(
                 "expected_edge_after_costs_bps": round(edge_bps, 6),
                 "price_source": "best_bid_ask_depth",
                 "public_source_provenance": "polymarket_gamma_event",
+                **_resolution_source_evidence((low, high)),
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
                 "paper_execution_authorized": False,
@@ -339,6 +341,41 @@ def _no_edge(event_id: str, relation_group: str, constraint_type: str, reason: s
 
 def _candidate_key(event_id: str, relation_group: str, constraint_type: str) -> str:
     return f"constraint_violation|polymarket|{event_id}|{relation_group}|{constraint_type}"
+
+
+def _resolution_source_evidence(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    sources = tuple(dict.fromkeys(_text(row.get("rules_source")) for row in rows if _text(row.get("rules_source"))))
+    if not sources:
+        return {"resolution_risk_status": "blocked", "resolution_source_blocker": "missing_resolution_source"}
+    generic = [source for source in sources if _generic_resolution_source(source)]
+    if generic:
+        return {
+            "resolution_risk_status": "blocked",
+            "resolution_source_blocker": "generic_resolution_source",
+            "resolution_source_name": generic[0],
+            "resolution_source_names": list(sources),
+        }
+    return {
+        "resolution_risk_status": "clear",
+        "resolution_source_name": sources[0],
+        "resolution_source_names": list(sources),
+    }
+
+
+def _generic_resolution_source(source: str) -> bool:
+    normalized = " ".join(source.casefold().replace("_", " ").split())
+    generic_values = {
+        "public",
+        "public reporting",
+        "public api",
+        "official",
+        "official source",
+        "credible reporting",
+        "polymarket gamma market rules",
+        "polymarket gamma placeholder",
+        "polymarket placeholder",
+    }
+    return normalized in generic_values
 
 
 def _text(raw: Any) -> str:

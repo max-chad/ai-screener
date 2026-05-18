@@ -16,6 +16,7 @@ def _row(
     depth_notional: float = 25.0,
     relation_group: str = "btc-close-range",
     threshold: float | None = None,
+    rules_source: str = "polymarket_gamma_market_rules",
 ) -> dict[str, object]:
     return {
         "venue": "polymarket",
@@ -29,7 +30,7 @@ def _row(
         "relation_group": relation_group,
         "threshold": threshold,
         "public_source_provenance": "polymarket_gamma_event",
-        "rules_source": "polymarket_gamma_market_rules",
+        "rules_source": rules_source,
         "basket_complete": True,
         "expected_outcome_count": 3,
         "threshold_predicate": "gt",
@@ -62,6 +63,36 @@ def test_constraint_graph_emits_basket_underround_from_executable_asks() -> None
     assert candidate["advisory_only"] is True
     assert candidate["not_for_runtime_policy"] is True
     assert candidate["paper_execution_authorized"] is False
+
+
+def test_constraint_graph_classifies_named_resolution_source_as_clear_but_blocks_generic_source() -> None:
+    named = build_polymarket_constraint_graph_artifact(
+        cycle_id=208,
+        rows=[
+            _row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30, rules_source="Coinbase BTC-USD index"),
+            _row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33, rules_source="Coinbase BTC-USD index"),
+            _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31, rules_source="Coinbase BTC-USD index"),
+        ],
+        min_edge_bps=100.0,
+    )
+    assert named["candidate_count"] == 1
+    named_candidate = named["candidates"][0]
+    assert named_candidate["resolution_risk_status"] == "clear"
+    assert named_candidate["resolution_source_name"] == "Coinbase BTC-USD index"
+
+    generic = build_polymarket_constraint_graph_artifact(
+        cycle_id=209,
+        rows=[
+            _row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30, rules_source="polymarket gamma placeholder"),
+            _row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33, rules_source="polymarket gamma placeholder"),
+            _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31, rules_source="polymarket gamma placeholder"),
+        ],
+        min_edge_bps=100.0,
+    )
+    assert generic["candidate_count"] == 1
+    generic_candidate = generic["candidates"][0]
+    assert generic_candidate["resolution_risk_status"] == "blocked"
+    assert generic_candidate["resolution_source_blocker"] == "generic_resolution_source"
 
 
 def test_constraint_graph_reports_no_edge_when_basket_is_clean_after_costs() -> None:

@@ -16,6 +16,9 @@ _BLOCKERS = (
     "quote_freshness_not_ready",
     "fill_replay_missing",
     "ambiguous_resolution_rules",
+    "missing_resolution_risk_term",
+    "missing_manipulation_risk_term",
+    "missing_mnpi_sensitive_source_risk_term",
     "missing_risk_terms",
     "manipulation_risk",
     "mnpi_or_sensitive_source_risk",
@@ -137,11 +140,17 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
         blockers.append("fill_replay_missing")
     if resolution_risk_status and resolution_risk_status not in _RISK_STATUSES:
         blockers.append("ambiguous_resolution_rules")
+    risk_term_missing = False
     if not resolution_risk_status or resolution_risk_status not in _RISK_STATUSES:
-        blockers.append("missing_risk_terms")
+        blockers.append("missing_resolution_risk_term")
+        risk_term_missing = True
     if not manipulation_risk_status or manipulation_risk_status not in _RISK_STATUSES:
-        blockers.append("missing_risk_terms")
+        blockers.append("missing_manipulation_risk_term")
+        risk_term_missing = True
     if not isinstance(mnpi_value, bool):
+        blockers.append("missing_mnpi_sensitive_source_risk_term")
+        risk_term_missing = True
+    if risk_term_missing:
         blockers.append("missing_risk_terms")
     if manipulation_risk_status in _ELEVATED_RISK_STATUSES:
         blockers.append("manipulation_risk")
@@ -247,12 +256,16 @@ def _required_proof_terms(blocker_counts: Mapping[str, int]) -> list[str]:
         terms.append("fee_slippage")
     if "quote_freshness_not_ready" in blocker_counts:
         terms.append("quote_freshness")
-    if "ambiguous_resolution_rules" in blocker_counts or "missing_risk_terms" in blocker_counts:
+    if "ambiguous_resolution_rules" in blocker_counts or "missing_resolution_risk_term" in blocker_counts:
         terms.append("resolution_risk")
-    if "manipulation_risk" in blocker_counts or "missing_risk_terms" in blocker_counts:
+    if "manipulation_risk" in blocker_counts or "missing_manipulation_risk_term" in blocker_counts:
         terms.append("manipulation_risk")
-    if "mnpi_or_sensitive_source_risk" in blocker_counts:
+    if "mnpi_or_sensitive_source_risk" in blocker_counts or "missing_mnpi_sensitive_source_risk_term" in blocker_counts:
         terms.append("mnpi_sensitive_source_risk")
+    if "missing_risk_terms" in blocker_counts and not any(
+        term in terms for term in ("resolution_risk", "manipulation_risk", "mnpi_sensitive_source_risk")
+    ):
+        terms.extend(["resolution_risk", "manipulation_risk"])
     if "fill_replay_missing" in blocker_counts:
         terms.append("fill_replay")
     if not terms:

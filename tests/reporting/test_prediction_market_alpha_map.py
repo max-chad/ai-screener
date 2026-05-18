@@ -129,7 +129,12 @@ def test_alpha_map_separates_positive_edge_evidence_from_paper_review_readiness(
         "positive_edge_candidate_count": 1,
         "paper_review_candidate_count": 0,
         "blocked_candidate_count": 1,
-        "positive_edge_blocker_counts": {"fill_replay_missing": 1, "missing_risk_terms": 1},
+        "positive_edge_blocker_counts": {
+            "fill_replay_missing": 1,
+            "missing_manipulation_risk_term": 1,
+            "missing_resolution_risk_term": 1,
+            "missing_risk_terms": 1,
+        },
         "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
         "required_next_action": "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline",
         "paper_execution_authorized": False,
@@ -142,6 +147,38 @@ def test_alpha_map_separates_positive_edge_evidence_from_paper_review_readiness(
     assert "missing_risk_terms" in row["blockers"]
     assert row["paper_execution_authorized"] is False
     assert row["live_execution_authorized"] is False
+
+
+def test_alpha_map_named_resolution_source_removes_resolution_proof_term_only() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=110,
+        candidates=[
+            {
+                "candidate_key": "constraint|named-source|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-named",
+                "outcome_id": "constraint:multi_outcome_underround",
+                "best_bid": 0.28,
+                "best_ask": 0.30,
+                "depth_notional": 500.0,
+                "public_source_provenance": "polymarket_gamma_event",
+                "expected_edge_after_costs_bps": 450.0,
+                "quote_freshness_ready": True,
+                "fill_replay_ready": False,
+                "resolution_risk_status": "clear",
+                "manipulation_risk_status": "",
+                "mnpi_or_sensitive_source_risk": False,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["positive_edge_candidate"] is True
+    assert row["paper_review_candidate"] is False
+    assert "missing_resolution_risk_term" not in row["blockers"]
+    assert "missing_manipulation_risk_term" in row["blockers"]
+    assert artifact["edge_proof_state"]["required_proof_terms"] == ["manipulation_risk", "fill_replay"]
 
 
 def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: float, family: str = "model_edge_after_costs") -> dict[str, object]:
@@ -234,7 +271,7 @@ def test_alpha_map_blocks_unrecognized_manipulation_risk_status() -> None:
 
     row = artifact["candidates"][0]
     assert row["paper_review_candidate"] is False
-    assert row["primary_blocker"] == "missing_risk_terms"
+    assert row["primary_blocker"] == "missing_manipulation_risk_term"
     assert artifact["paper_review_shortlist"]["candidates"] == []
 
 
@@ -263,7 +300,7 @@ def test_alpha_map_blocks_missing_risk_terms_and_reports_no_edge_state() -> None
 
     row = artifact["candidates"][0]
     assert row["paper_review_candidate"] is False
-    assert row["primary_blocker"] == "missing_risk_terms"
+    assert row["primary_blocker"] == "missing_manipulation_risk_term"
     assert artifact["paper_review_shortlist"] == {
         "ready": False,
         "candidate_limit": 3,

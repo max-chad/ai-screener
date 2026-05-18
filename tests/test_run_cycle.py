@@ -9422,6 +9422,7 @@ def test_prediction_market_alpha_map_cycle_summary_ingests_constraint_graph_arti
     assert row["paper_execution_authorized"] is False
     assert row["live_execution_authorized"] is False
     assert artifact["edge_proof_state"]["status"] == "positive_edge_candidates_need_risk_fill_proof"
+    assert "resolution_risk" in artifact["edge_proof_state"]["required_proof_terms"]
     assert artifact["falsified_no_edge_state"]["no_edge_count"] == 0
 
 
