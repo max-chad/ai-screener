@@ -998,6 +998,26 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The current `missing_rules_provenance` frontier is now a concrete metadata repair task rather than opaque blocked rows. A future run can distinguish “Gamma had only rules prose” from “Gamma had a named but generic/acceptable resolution source,” while still requiring separate fill, manipulation, paper PnL, tiny-live, and funding gates before any trading readiness.
 
+### Task 37: Preserve graph repair diagnostics in money-readiness summaries
+
+**Status:** implemented in PR #34 as the snapshot-facing continuation of Task 36.
+
+**Premortem frame:** If this failed, Task 36 could correctly write source-level diagnostics into the graph artifact, but the operator-facing money-readiness snapshot would strip them back out when building `constraint_graph_repair_frontier` / sanitized blocked rows. Future agents would still see only `missing_rules_provenance` and repeat the same opaque repair loop.
+
+**Decision:** Preserve a bounded allowlist of source diagnostics from blocked graph rows when copying them into money-readiness packages, while continuing to drop all raw execution/auth fields.
+
+**Implemented evidence:**
+
+- `constraint_graph_repair_frontier` and sanitized blocked rows now preserve:
+  - `source_row_count`;
+  - `rules_source_status_counts`;
+  - `rules_text_available_count`;
+  - bounded `public_source_provenance_values`.
+- The sanitizer still forces `paper_execution_authorized=false` and `live_execution_authorized=false` even when hostile graph rows set them true.
+- Regression coverage proves the repair frontier carries these diagnostics through `bounded_prediction_market_alpha_map_generation_package`.
+
+**Acceptance:** Once the new source-row materializer runs, the top-level trading-readiness snapshot will show exactly why constraint rows are blocked instead of hiding the diagnostic fields inside raw artifacts. This improves the repair loop but remains advisory-only: it does not make the system paper/live/funding ready.
+
 ---
 
 ## Premortem

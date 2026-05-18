@@ -3998,7 +3998,8 @@ def _constraint_graph_repair_frontier(graph: Mapping[str, Any], *, limit: int = 
             blockers = [str(blocker) for blocker in raw.get("blockers", []) if isinstance(blocker, str) and blocker.strip()]
             primary = blockers[0] if blockers else _strict_text(raw.get("blocker")) or "unknown"
             rows.append(
-                {
+                _constraint_graph_source_diagnostics(raw)
+                | {
                     "event_id": _strict_text(raw.get("event_id")),
                     "relation_group": _strict_text(raw.get("relation_group")),
                     "constraint_type": _strict_text(raw.get("constraint_type")),
@@ -4042,7 +4043,8 @@ def _safe_constraint_graph_blocked_rows(raw_rows: Any) -> list[dict[str, Any]]:
         blockers = [str(blocker) for blocker in raw.get("blockers", []) if isinstance(blocker, str) and blocker.strip()]
         primary = blockers[0] if blockers else _strict_text(raw.get("blocker")) or "unknown"
         rows.append(
-            {
+            _constraint_graph_source_diagnostics(raw)
+            | {
                 "event_id": _strict_text(raw.get("event_id")),
                 "relation_group": _strict_text(raw.get("relation_group")),
                 "constraint_type": _strict_text(raw.get("constraint_type")),
@@ -4053,6 +4055,32 @@ def _safe_constraint_graph_blocked_rows(raw_rows: Any) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _constraint_graph_source_diagnostics(raw: Mapping[str, Any]) -> dict[str, Any]:
+    diagnostics: dict[str, Any] = {}
+    source_row_count = _as_int(raw, "source_row_count")
+    if source_row_count > 0:
+        diagnostics["source_row_count"] = source_row_count
+    rules_source_status_counts = _as_dict(raw, "rules_source_status_counts")
+    if rules_source_status_counts:
+        diagnostics["rules_source_status_counts"] = rules_source_status_counts
+    rules_text_available_count = _as_int(raw, "rules_text_available_count")
+    if rules_text_available_count > 0:
+        diagnostics["rules_text_available_count"] = rules_text_available_count
+    public_source_provenance_values = raw.get("public_source_provenance_values")
+    if isinstance(public_source_provenance_values, Sequence) and not isinstance(
+        public_source_provenance_values,
+        (str, bytes, bytearray),
+    ):
+        values = [
+            str(value)
+            for value in public_source_provenance_values
+            if isinstance(value, str) and value.strip()
+        ]
+        if values:
+            diagnostics["public_source_provenance_values"] = values[:5]
+    return diagnostics
 
 
 def _safe_constraint_graph_no_edge_rows(raw_rows: Any) -> list[dict[str, Any]]:
