@@ -114,7 +114,7 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
     quote_freshness_ready = row.get("quote_freshness_ready") is True
     fill_replay_ready = _fill_replay_ready(row)
     resolution_risk_status = _strict_text(row.get("resolution_risk_status"))
-    manipulation_risk_status = _strict_text(row.get("manipulation_risk_status"))
+    manipulation_risk_status = _manipulation_risk_status(row)
     fee_slippage_ready = row.get("fee_slippage_ready", True) is True
     mnpi_value = row.get("mnpi_or_sensitive_source_risk")
     mnpi_risk = mnpi_value is True
@@ -194,6 +194,10 @@ def _normalize_candidate(row: Mapping[str, Any]) -> dict[str, Any]:
             "fill_replay_source": _strict_text(row.get("fill_replay_source")),
             "fill_replay_price": _finite_unit(row.get("fill_replay_price")),
             "fill_replay_notional": _finite_positive(row.get("fill_replay_notional")) or 0.0,
+            "manipulation_risk_status": manipulation_risk_status,
+            "manipulation_risk_source": _strict_text(row.get("manipulation_risk_source")),
+            "wash_trading_check_passed": row.get("wash_trading_check_passed") is True,
+            "thin_book_check_passed": row.get("thin_book_check_passed") is True,
             "blockers": list(unique_blockers),
             "primary_blocker": unique_blockers[0] if unique_blockers else None,
             "candidate_ready": candidate_ready,
@@ -219,6 +223,43 @@ def _fill_replay_ready(row: Mapping[str, Any]) -> bool:
     replay_price = _finite_unit(row.get("fill_replay_price"))
     replay_notional = _finite_positive(row.get("fill_replay_notional"))
     return replay_price is not None and replay_notional is not None
+
+
+def _manipulation_risk_status(row: Mapping[str, Any]) -> str:
+    status = _strict_text(row.get("manipulation_risk_status"))
+    if status in _ELEVATED_RISK_STATUSES:
+        return status
+    if status not in _RISK_STATUSES:
+        return ""
+    if not _strict_text(row.get("manipulation_risk_source")):
+        return ""
+    if _generic_manipulation_risk_source(_strict_text(row.get("manipulation_risk_source"))):
+        return ""
+    if row.get("wash_trading_check_passed") is not True:
+        return ""
+    if row.get("thin_book_check_passed") is not True:
+        return ""
+    return status
+
+
+def _generic_manipulation_risk_source(source: str) -> bool:
+    normalized = " ".join(source.casefold().replace("_", " ").replace("-", " ").split())
+    generic_values = {
+        "placeholder",
+        "todo",
+        "tbd",
+        "unknown",
+        "none",
+        "n/a",
+        "na",
+        "manual",
+        "manual review",
+        "configured fallback",
+        "default",
+        "generic",
+    }
+    generic_tokens = {"placeholder", "todo", "tbd", "unknown", "default", "generic"}
+    return normalized in generic_values or any(token in normalized.split() for token in generic_tokens)
 
 
 def _edge_proof_state(

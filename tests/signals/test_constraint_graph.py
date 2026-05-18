@@ -133,6 +133,36 @@ def test_constraint_graph_marks_fill_replay_ready_only_with_complete_row_level_r
     assert malformed_candidate["fill_replay_blocker"] == "missing_or_incomplete_fill_replay_evidence"
 
 
+def test_constraint_graph_marks_manipulation_risk_low_only_with_complete_row_level_proof() -> None:
+    rows = [
+        _row(market_id="m-a", outcome_id="A", best_bid=0.28, best_ask=0.30, rules_source="Coinbase BTC-USD index"),
+        _row(market_id="m-b", outcome_id="B", best_bid=0.31, best_ask=0.33, rules_source="Coinbase BTC-USD index"),
+        _row(market_id="m-c", outcome_id="C", best_bid=0.29, best_ask=0.31, rules_source="Coinbase BTC-USD index"),
+    ]
+    for row in rows:
+        row.update(
+            {
+                "manipulation_risk_status": "low",
+                "manipulation_risk_source": "order_book_self_trade_screen_v1",
+                "wash_trading_check_passed": True,
+                "thin_book_check_passed": True,
+            }
+        )
+
+    ready = build_polymarket_constraint_graph_artifact(cycle_id=213, rows=rows, min_edge_bps=100.0)
+    ready_candidate = ready["candidates"][0]
+    assert ready_candidate["manipulation_risk_status"] == "low"
+    assert ready_candidate["manipulation_risk_source"] == "order_book_self_trade_screen_v1"
+    assert ready_candidate["manipulation_risk_leg_count"] == 3
+
+    missing_proof = [dict(row) for row in rows]
+    missing_proof[0]["manipulation_risk_source"] = "placeholder-source"
+    blocked = build_polymarket_constraint_graph_artifact(cycle_id=214, rows=missing_proof, min_edge_bps=100.0)
+    blocked_candidate = blocked["candidates"][0]
+    assert blocked_candidate["manipulation_risk_status"] == "blocked"
+    assert blocked_candidate["manipulation_risk_blocker"] == "missing_or_incomplete_manipulation_risk_evidence"
+
+
 def test_constraint_graph_reports_no_edge_when_basket_is_clean_after_costs() -> None:
     artifact = build_polymarket_constraint_graph_artifact(
         cycle_id=202,

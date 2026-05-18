@@ -925,6 +925,33 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** Fill replay is now a real proof term. A future historical-order-book replay artifact can burn the blocker, but malformed/placeholder/boolean-only rows cannot become paper-review-ready.
 
+### Task 34: Require concrete manipulation-risk proof before burning the risk blocker
+
+**Status:** implemented in PR #34 as the next proof-frontier hardening slice.
+
+**Premortem frame:** If this failed, a candidate could set `manipulation_risk_status=low` as a bare label and remove the manipulation-risk blocker without any wash-trading/thin-book evidence. The dangerous version is that thin or self-traded books become paper-review-ready because status text looked benign.
+
+**Decision:** Treat manipulation risk as evidence, not a status string. Alpha-map accepts `clear`/`low` only when the row also carries a concrete non-generic manipulation-risk source and explicit passed wash-trading and thin-book checks. Constraint-graph candidates aggregate the same row-level proof and otherwise stay blocked.
+
+**Implemented evidence:**
+
+- Alpha-map now requires:
+  - `manipulation_risk_source` as strict non-generic text;
+  - `wash_trading_check_passed=true`;
+  - `thin_book_check_passed=true`;
+  - plus status `clear` or `low` before removing `missing_manipulation_risk_term`.
+- Elevated/high/unknown/blocked manipulation statuses still fail closed as risk blockers.
+- Constraint-graph candidates now emit:
+  - `manipulation_risk_status`;
+  - `manipulation_risk_source` / `manipulation_risk_sources`;
+  - `manipulation_risk_leg_count`;
+  - passed check flags;
+  - or `manipulation_risk_blocker=missing_or_incomplete_manipulation_risk_evidence`.
+- Run-cycle propagates manipulation-risk proof fields without stringifying malformed source values.
+- Regression coverage proves a bare `low` status remains blocked and complete row-level proof can burn only the manipulation term.
+
+**Acceptance:** The edge proof frontier can now burn resolution, fill, and manipulation terms only from explicit evidence, while malformed/label-only rows remain advisory-blocked and paper/live authorization remains false.
+
 ---
 
 ## Premortem

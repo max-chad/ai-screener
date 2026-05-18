@@ -251,6 +251,7 @@ def _evaluate_basket(
         "public_source_provenance": "polymarket_gamma_event",
         **_resolution_source_evidence(rows),
         **_fill_replay_evidence(rows),
+        **_manipulation_risk_evidence(rows),
         "advisory_only": True,
         "not_for_runtime_policy": True,
         "paper_execution_authorized": False,
@@ -309,6 +310,7 @@ def _evaluate_threshold_monotonicity(
                 "public_source_provenance": "polymarket_gamma_event",
                 **_resolution_source_evidence((low, high)),
                 **_fill_replay_evidence((low, high)),
+                **_manipulation_risk_evidence((low, high)),
                 "advisory_only": True,
                 "not_for_runtime_policy": True,
                 "paper_execution_authorized": False,
@@ -386,6 +388,63 @@ def _fill_replay_evidence(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "fill_replay_price": round(sum(price for _, price, _ in proof_rows) / len(proof_rows), 10),
         "fill_replay_notional": round(sum(notional for _, _, notional in proof_rows), 6),
     }
+
+
+def _manipulation_risk_evidence(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    proof_sources: list[str] = []
+    for row in rows:
+        status = _text(row.get("manipulation_risk_status"))
+        if status in {"elevated", "high", "unknown", "blocked"}:
+            return {
+                "manipulation_risk_status": status,
+                "manipulation_risk_blocker": "elevated_manipulation_risk",
+            }
+        source = _text(row.get("manipulation_risk_source"))
+        if status not in {"clear", "low"} or not source or _generic_manipulation_risk_source(source):
+            return {
+                "manipulation_risk_status": "blocked",
+                "manipulation_risk_blocker": "missing_or_incomplete_manipulation_risk_evidence",
+            }
+        if row.get("wash_trading_check_passed") is not True or row.get("thin_book_check_passed") is not True:
+            return {
+                "manipulation_risk_status": "blocked",
+                "manipulation_risk_blocker": "missing_or_incomplete_manipulation_risk_evidence",
+            }
+        proof_sources.append(source)
+    sources = tuple(dict.fromkeys(proof_sources))
+    if not sources:
+        return {
+            "manipulation_risk_status": "blocked",
+            "manipulation_risk_blocker": "missing_or_incomplete_manipulation_risk_evidence",
+        }
+    return {
+        "manipulation_risk_status": "low",
+        "manipulation_risk_source": sources[0],
+        "manipulation_risk_sources": list(sources),
+        "manipulation_risk_leg_count": len(proof_sources),
+        "wash_trading_check_passed": True,
+        "thin_book_check_passed": True,
+    }
+
+
+def _generic_manipulation_risk_source(source: str) -> bool:
+    normalized = " ".join(source.casefold().replace("_", " ").replace("-", " ").split())
+    generic_values = {
+        "placeholder",
+        "todo",
+        "tbd",
+        "unknown",
+        "none",
+        "n/a",
+        "na",
+        "manual",
+        "manual review",
+        "configured fallback",
+        "default",
+        "generic",
+    }
+    generic_tokens = {"placeholder", "todo", "tbd", "unknown", "default", "generic"}
+    return normalized in generic_values or any(token in normalized.split() for token in generic_tokens)
 
 
 def _generic_resolution_source(source: str) -> bool:

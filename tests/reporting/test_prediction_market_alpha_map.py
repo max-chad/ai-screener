@@ -80,6 +80,9 @@ def test_alpha_map_accepts_complete_advisory_candidate_but_does_not_authorize_ex
                 "fill_replay_notional": 50.0,
                 "resolution_risk_status": "clear",
                 "manipulation_risk_status": "low",
+                "manipulation_risk_source": "order_book_self_trade_screen_v1",
+                "wash_trading_check_passed": True,
+                "thin_book_check_passed": True,
                 "mnpi_or_sensitive_source_risk": False,
             }
         ],
@@ -203,6 +206,9 @@ def test_alpha_map_does_not_accept_bare_fill_replay_boolean_without_replay_proof
                 "fill_replay_ready": True,
                 "resolution_risk_status": "clear",
                 "manipulation_risk_status": "low",
+                "manipulation_risk_source": "order_book_self_trade_screen_v1",
+                "wash_trading_check_passed": True,
+                "thin_book_check_passed": True,
                 "mnpi_or_sensitive_source_risk": False,
             }
         ],
@@ -235,6 +241,27 @@ def test_alpha_map_does_not_accept_simulated_fill_aliases_as_replay_proof() -> N
     assert "fill_replay_missing" in row["blockers"]
 
 
+def test_alpha_map_does_not_accept_bare_manipulation_status_without_proof() -> None:
+    artifact = build_prediction_market_alpha_map_artifact(
+        cycle_id=113,
+        candidates=[
+            _complete_candidate("bare-manipulation", edge_bps=450.0, depth_notional=500.0)
+            | {
+                "manipulation_risk_status": "low",
+                "manipulation_risk_source": "placeholder-source",
+                "wash_trading_check_passed": True,
+                "thin_book_check_passed": True,
+            }
+        ],
+    )
+
+    row = artifact["candidates"][0]
+    assert row["positive_edge_candidate"] is True
+    assert row["paper_review_candidate"] is False
+    assert "missing_manipulation_risk_term" in row["blockers"]
+    assert artifact["edge_proof_state"]["required_proof_terms"] == ["manipulation_risk"]
+
+
 def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: float, family: str = "model_edge_after_costs") -> dict[str, object]:
     return {
         "candidate_key": candidate_key,
@@ -254,6 +281,9 @@ def _complete_candidate(candidate_key: str, *, edge_bps: float, depth_notional: 
         "fill_replay_notional": 100.0,
         "resolution_risk_status": "clear",
         "manipulation_risk_status": "low",
+        "manipulation_risk_source": "order_book_self_trade_screen_v1",
+        "wash_trading_check_passed": True,
+        "thin_book_check_passed": True,
         "mnpi_or_sensitive_source_risk": False,
     }
 
