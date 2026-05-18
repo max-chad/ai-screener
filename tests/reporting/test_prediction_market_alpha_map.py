@@ -143,6 +143,27 @@ def test_alpha_map_separates_positive_edge_evidence_from_paper_review_readiness(
         },
         "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
         "required_next_action": "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline",
+        "proof_frontier_candidates": [
+            {
+                "candidate_key": "constraint|event-edge|basket",
+                "family": "constraint_violation",
+                "venue": "polymarket",
+                "market_id": "m-edge",
+                "outcome_id": "constraint:multi_outcome_underround",
+                "alpha_score": 2.04,
+                "expected_edge_after_costs_bps": 450.0,
+                "blockers": [
+                    "fill_replay_missing",
+                    "missing_resolution_risk_term",
+                    "missing_manipulation_risk_term",
+                    "missing_risk_terms",
+                ],
+                "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+                "primary_next_proof_term": "resolution_risk",
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        ],
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
@@ -344,6 +365,22 @@ def test_alpha_map_reports_remaining_proof_terms_for_mixed_ready_and_blocked_pos
     assert artifact["edge_proof_state"]["status"] == "positive_edge_candidates_need_risk_fill_proof"
     assert artifact["edge_proof_state"]["positive_edge_blocker_counts"] == {"fill_replay_missing": 1}
     assert artifact["edge_proof_state"]["required_proof_terms"] == ["fill_replay"]
+    assert artifact["edge_proof_state"]["proof_frontier_candidates"] == [
+        {
+            "candidate_key": "blocked-edge",
+            "family": "model_edge_after_costs",
+            "venue": "hyperliquid",
+            "market_id": "m-blocked-edge",
+            "outcome_id": "o-blocked-edge",
+            "alpha_score": artifact["candidates"][1]["alpha_score"],
+            "expected_edge_after_costs_bps": 400.0,
+            "blockers": ["fill_replay_missing"],
+            "required_proof_terms": ["fill_replay"],
+            "primary_next_proof_term": "fill_replay",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    ]
     assert artifact["edge_proof_state"]["required_next_action"] == "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
     assert artifact["paper_review_shortlist"]["candidate_count"] == 1
     assert artifact["paper_execution_authorized"] is False

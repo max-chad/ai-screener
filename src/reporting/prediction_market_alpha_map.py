@@ -299,9 +299,46 @@ def _edge_proof_state(
         "positive_edge_blocker_counts": blocker_counts,
         "required_proof_terms": required_terms,
         "required_next_action": required_next_action,
+        "proof_frontier_candidates": _proof_frontier_candidates(positive_edge_rows),
         "paper_execution_authorized": False,
         "live_execution_authorized": False,
     }
+
+
+def _proof_frontier_candidates(positive_edge_rows: Sequence[Mapping[str, Any]], *, limit: int = 3) -> list[dict[str, Any]]:
+    blocked_rows = [
+        row
+        for row in positive_edge_rows
+        if isinstance(row.get("blockers"), Sequence)
+        and not isinstance(row.get("blockers"), (str, bytes, bytearray))
+        and row.get("blockers")
+    ]
+    ranked = sorted(
+        blocked_rows,
+        key=lambda row: (_finite_number(row.get("alpha_score")) or 0.0, str(row.get("candidate_key") or "")),
+        reverse=True,
+    )
+    frontier: list[dict[str, Any]] = []
+    for row in ranked[: max(0, min(int(limit), 3))]:
+        blockers = [str(blocker) for blocker in row.get("blockers", []) if str(blocker)]
+        proof_terms = _required_proof_terms(Counter(blockers))
+        frontier.append(
+            {
+                "candidate_key": _strict_text(row.get("candidate_key")),
+                "family": _strict_text(row.get("family")),
+                "venue": _strict_text(row.get("venue")),
+                "market_id": _strict_text(row.get("market_id")),
+                "outcome_id": _strict_text(row.get("outcome_id")),
+                "alpha_score": _finite_number(row.get("alpha_score")),
+                "expected_edge_after_costs_bps": _finite_number(row.get("expected_edge_after_costs_bps")),
+                "blockers": blockers,
+                "required_proof_terms": proof_terms,
+                "primary_next_proof_term": proof_terms[0] if proof_terms else None,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    return frontier
 
 
 def _required_proof_terms(blocker_counts: Mapping[str, int]) -> list[str]:

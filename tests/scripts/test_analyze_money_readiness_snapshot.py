@@ -4729,6 +4729,22 @@ def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk
                 "status": "positive_edge_candidates_need_risk_fill_proof",
                 "positive_edge_blocker_counts": {"fill_replay_missing": 2, "missing_risk_terms": 2},
                 "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+                "proof_frontier_candidates": [
+                    {
+                        "candidate_key": "candidate-a",
+                        "family": "constraint_violation",
+                        "venue": "polymarket",
+                        "market_id": "market-a",
+                        "outcome_id": "constraint:multi_outcome_underround",
+                        "alpha_score": 2.04,
+                        "expected_edge_after_costs_bps": 450.0,
+                        "blockers": ["fill_replay_missing", "missing_risk_terms"],
+                        "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+                        "primary_next_proof_term": "resolution_risk",
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
                 "paper_execution_authorized": True,
                 "live_execution_authorized": True,
             },
@@ -4751,6 +4767,22 @@ def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk
     assert package["alpha_map_edge_proof_status"] == "positive_edge_candidates_need_risk_fill_proof"
     assert package["alpha_map_edge_proof_blocker_counts"] == {"fill_replay_missing": 2, "missing_risk_terms": 2}
     assert package["alpha_map_edge_proof_required_terms"] == ["resolution_risk", "manipulation_risk", "fill_replay"]
+    assert package["alpha_map_edge_proof_frontier_candidates"] == [
+        {
+            "candidate_key": "candidate-a",
+            "family": "constraint_violation",
+            "venue": "polymarket",
+            "market_id": "market-a",
+            "outcome_id": "constraint:multi_outcome_underround",
+            "alpha_score": 2.04,
+            "expected_edge_after_costs_bps": 450.0,
+            "blockers": ["fill_replay_missing", "missing_risk_terms"],
+            "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+            "primary_next_proof_term": "resolution_risk",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    ]
     assert package["paper_candidate_pool_additions_ready_count"] == 0
     assert package["candidate_shortfall_after_generation"] == 5
     assert "alpha_map_candidate_pool_shortfall" in package["blockers"]

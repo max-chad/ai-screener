@@ -952,6 +952,28 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The edge proof frontier can now burn resolution, fill, and manipulation terms only from explicit evidence, while malformed/label-only rows remain advisory-blocked and paper/live authorization remains false.
 
+### Task 35: Surface row-level alpha-map proof frontier candidates
+
+**Status:** implemented in PR #34 as an operator-diagnostic proof frontier slice.
+
+**Premortem frame:** If this failed, `edge_proof_state.required_proof_terms` would tell us which classes of evidence are missing globally, but not which exact positive-edge rows to inspect next. Future work could keep adding generic gates without knowing whether a concrete row is blocked by resolution, fill replay, manipulation, fee, freshness, or executable-depth proof.
+
+**Decision:** Add a bounded row-level `proof_frontier_candidates` package under `edge_proof_state` and surface it in the money-readiness alpha-map generation package with authorization fields sanitized false.
+
+**Implemented evidence:**
+
+- `prediction_market_alpha_map.edge_proof_state` now includes up to three blocked positive-edge candidates sorted deterministically by alpha score/candidate key.
+- Each frontier row carries:
+  - candidate/family/venue/market/outcome identity;
+  - `alpha_score` and `expected_edge_after_costs_bps`;
+  - exact candidate blockers;
+  - row-specific `required_proof_terms`;
+  - `primary_next_proof_term`;
+  - forced-false paper/live authorization.
+- `bounded_prediction_market_alpha_map_generation_package` now surfaces `alpha_map_edge_proof_frontier_candidates` and sanitizes hostile paper/live flags from source artifacts.
+
+**Acceptance:** The next agent/operator can see not only that proof is missing, but the exact row-level proof frontier to burn next, without treating that diagnostic as paper/live authorization.
+
 ---
 
 ## Premortem

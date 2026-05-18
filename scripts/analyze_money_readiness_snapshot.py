@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -3937,6 +3937,37 @@ def _cross_venue_ev_usable_alpha_source_rows(cross_venue_ev: Mapping[str, Any]) 
     return usable
 
 
+def _alpha_map_edge_proof_frontier_candidates(edge_proof_state: Mapping[str, Any], *, limit: int = 3) -> list[dict[str, Any]]:
+    raw_rows = edge_proof_state.get("proof_frontier_candidates", [])
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        return []
+    rows: list[dict[str, Any]] = []
+    for raw in raw_rows:
+        if len(rows) >= max(0, min(int(limit), 3)):
+            break
+        if not isinstance(raw, Mapping):
+            continue
+        blockers = [str(item) for item in raw.get("blockers", []) if isinstance(item, str) and item.strip()]
+        proof_terms = [str(item) for item in raw.get("required_proof_terms", []) if isinstance(item, str) and item.strip()]
+        rows.append(
+            {
+                "candidate_key": _strict_text(raw.get("candidate_key")),
+                "family": _strict_text(raw.get("family")),
+                "venue": _strict_text(raw.get("venue")),
+                "market_id": _strict_text(raw.get("market_id")),
+                "outcome_id": _strict_text(raw.get("outcome_id")),
+                "alpha_score": _snapshot_finite_float(raw.get("alpha_score")),
+                "expected_edge_after_costs_bps": _snapshot_finite_float(raw.get("expected_edge_after_costs_bps")),
+                "blockers": blockers,
+                "required_proof_terms": proof_terms,
+                "primary_next_proof_term": _strict_text(raw.get("primary_next_proof_term")),
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+            }
+        )
+    return rows
+
+
 def _build_bounded_prediction_market_alpha_map_generation_package(
     *,
     bounded_alternate_family_discovery_experiment_package: Mapping[str, Any],
@@ -3981,6 +4012,7 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         for term in alpha_edge_proof_state.get("required_proof_terms", [])
         if isinstance(term, str) and term.strip()
     ]
+    alpha_edge_proof_frontier_candidates = _alpha_map_edge_proof_frontier_candidates(alpha_edge_proof_state)
     shortfall = max(0, minimum_count - ready_count)
     blockers: list[str] = []
     if not alternate_requires_generation and not alpha_artifact_present:
@@ -4050,6 +4082,7 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "alpha_map_edge_proof_status": alpha_edge_proof_status,
         "alpha_map_edge_proof_blocker_counts": alpha_edge_proof_blocker_counts,
         "alpha_map_edge_proof_required_terms": alpha_edge_proof_required_terms,
+        "alpha_map_edge_proof_frontier_candidates": alpha_edge_proof_frontier_candidates,
         "candidate_shortfall_after_generation": shortfall,
         "blockers": list(dict.fromkeys(blockers)),
         "next_candidate_family_lane": "polymarket_constraint_graph",
