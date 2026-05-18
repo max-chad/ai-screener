@@ -4599,6 +4599,105 @@ def test_alternate_family_discovery_requires_new_non_quarantined_strict_rows() -
     assert "same_venue_reprobe_candidate_context_missing" in missing_context["blockers"]
 
 
+def test_alpha_map_generation_package_routes_missing_artifact_to_constraint_graph_source_rows() -> None:
+    module = _load_module()
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={
+            "schema": "cross_venue_ev_v1",
+            "rows": [
+                {"equivalence_class": "SOURCE_MISMATCH", "arbitrage_type": "blocked", "buy_price": None, "sell_price": None},
+                {"equivalence_class": "SOURCE_MISMATCH", "arbitrage_type": "blocked", "buy_price": None, "sell_price": None},
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["schema_version"] == "bounded_prediction_market_alpha_map_generation_package_v1"
+    assert package["status"] == "blocked_no_usable_alpha_source_rows"
+    assert package["required_next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    assert package["source_artifact_count"] == 1
+    assert package["source_row_count"] == 2
+    assert package["usable_source_candidate_row_count"] == 0
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    missing_source = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert missing_source["status"] == "blocked_no_alpha_source_artifacts"
+    assert missing_source["source_artifact_count"] == 0
+    assert missing_source["source_row_count"] == 0
+    assert "alpha_source_artifacts_missing" in missing_source["blockers"]
+    malformed_prices = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={
+            "schema": "cross_venue_ev_v1",
+            "rows": [
+                {"equivalence_class": "EXACT", "arbitrage_type": "buy_sell", "buy_price": "abc", "sell_price": 0.5},
+                {"equivalence_class": "EXACT", "arbitrage_type": "buy_sell", "buy_price": -0.1, "sell_price": 0.5},
+                {"equivalence_class": "EXACT", "arbitrage_type": "buy_sell", "buy_price": 0.4, "sell_price": 1.2},
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert malformed_prices["status"] == "blocked_no_usable_alpha_source_rows"
+    assert malformed_prices["usable_source_candidate_row_count"] == 0
+    assert "no_usable_alpha_source_rows" in malformed_prices["blockers"]
+
+
+def test_money_extraction_plan_routes_alpha_map_generation_package_over_alternate_discovery_package() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_no_usable_alpha_source_rows",
+            "required_next_action": "materialize_constraint_graph_source_rows_from_polymarket_events_offline",
+            "source_artifact_count": 1,
+            "source_row_count": 2,
+            "usable_source_candidate_row_count": 0,
+            "candidate_shortfall_after_generation": 5,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    assert paper_track["evidence"]["alpha_map_generation_status"] == "blocked_no_usable_alpha_source_rows"
+    assert paper_track["evidence"]["alpha_map_generation_source_row_count"] == 2
+    assert paper_track["evidence"]["alpha_map_generation_usable_source_candidate_row_count"] == 0
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
 def test_money_extraction_plan_routes_alternate_family_discovery_package_over_decision() -> None:
     module = _load_module()
     plan = module._build_money_extraction_blocker_plan(

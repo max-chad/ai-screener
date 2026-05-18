@@ -754,6 +754,31 @@ Latest audited state from `data/observe/artifacts` / cycle `1779038787` plus tar
 
 **Acceptance:** The current direction is now killed and the next implementation lane is concrete: generate bounded prediction-market alpha-map candidate families offline, then require at least five strict new candidates before any paper-only review boundary. The current snapshot still proves no edge; it only defines the next falsifiable discovery experiment.
 
+### Task 27: Diagnose alpha-map generation source gap before artifact materialization
+
+**Status:** implemented in PR #34 as the next post-alternate-discovery slice.
+
+**Premortem frame:** If this failed, it would be because we jumped from “generate alpha-map families” straight into another empty or malformed alpha-map artifact. The most likely failure path is that existing cross-venue EV artifacts are present but contain no usable candidate rows with executable buy/sell prices, so artifact presence gets confused with usable alpha evidence. The dangerous version is writing a prediction-market alpha-map artifact from `rows: []` or blocked rows and making the project look less dead than it is.
+
+**Decision:** Add a fail-closed `bounded_prediction_market_alpha_map_generation_package` that checks whether the current alpha-map artifact exists, whether source artifacts exist, and whether those sources contain usable alpha candidate rows before allowing artifact materialization. If sources exist but have zero usable rows, route to the concrete next lane: materialize Polymarket constraint-graph source rows offline.
+
+**Implemented evidence:**
+
+- Added `bounded_prediction_market_alpha_map_generation_package` with:
+  - `schema_version=bounded_prediction_market_alpha_map_generation_package_v1`;
+  - `status=blocked_no_usable_alpha_source_rows` on the current real snapshot;
+  - `required_next_action=materialize_constraint_graph_source_rows_from_polymarket_events_offline`;
+  - `source_artifact_count=1`;
+  - `source_row_count=16` from the current cross-venue EV artifact;
+  - `usable_source_candidate_row_count=0`;
+  - `candidate_shortfall_after_generation=5`;
+  - `next_candidate_family_lane=polymarket_constraint_graph`.
+- The package keeps alpha-map absence separate from source-artifact absence and source-row usability.
+- `money_extraction_blocker_plan.required_next_action` now routes from generic alpha-map generation to the concrete constraint-graph source-row materialization lane.
+- Package-level paper/live/runtime/funding flags remain false.
+
+**Acceptance:** The system now says exactly why the alpha-map artifact is missing: current source artifacts do not contain usable alpha source rows. The next falsifiable implementation lane is not trading, not sampling, and not broad scraping; it is materializing bounded Polymarket constraint-graph source rows offline, then letting the existing alpha-map artifact builder evaluate them fail-closed.
+
 ---
 
 ## Premortem

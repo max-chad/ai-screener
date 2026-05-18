@@ -3919,6 +3919,99 @@ def _build_bounded_alternate_family_discovery_experiment_package(
     }
 
 
+def _cross_venue_ev_usable_alpha_source_rows(cross_venue_ev: Mapping[str, Any]) -> int:
+    rows = cross_venue_ev.get("rows", [])
+    if not isinstance(rows, list):
+        return 0
+    usable = 0
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        equivalence_class = _strict_text(row.get("equivalence_class"))
+        arbitrage_type = _strict_text(row.get("arbitrage_type"))
+        buy_price = _snapshot_finite_float(row.get("buy_price"))
+        sell_price = _snapshot_finite_float(row.get("sell_price"))
+        if equivalence_class and arbitrage_type and buy_price is not None and sell_price is not None:
+            if 0.0 < buy_price < 1.0 and 0.0 < sell_price < 1.0:
+                usable += 1
+    return usable
+
+
+def _build_bounded_prediction_market_alpha_map_generation_package(
+    *,
+    bounded_alternate_family_discovery_experiment_package: Mapping[str, Any],
+    prediction_market_alpha_map: Mapping[str, Any],
+    cross_venue_ev: Mapping[str, Any],
+    broad_same_venue_reprobe: Mapping[str, Any],
+) -> dict[str, Any]:
+    alpha_artifact_present = prediction_market_alpha_map.get("artifact_present") is True
+    alternate_requires_generation = (
+        bounded_alternate_family_discovery_experiment_package.get("required_next_action")
+        == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    )
+    cross_rows = cross_venue_ev.get("rows")
+    cross_source_present = isinstance(cross_rows, list)
+    source_artifact_count = 1 if cross_source_present else 0
+    source_row_count = len(cross_rows) if isinstance(cross_rows, list) else 0
+    usable_source_rows = _cross_venue_ev_usable_alpha_source_rows(cross_venue_ev)
+    minimum_count = _as_int(bounded_alternate_family_discovery_experiment_package, "minimum_new_family_candidate_count")
+    if minimum_count <= 0:
+        minimum_count = 5
+    ready_count = _as_int(prediction_market_alpha_map, "paper_review_candidate_count") if alpha_artifact_present else 0
+    shortfall = max(0, minimum_count - ready_count)
+    blockers: list[str] = []
+    if not alternate_requires_generation and not alpha_artifact_present:
+        blockers.append("alpha_map_generation_not_selected")
+    if not alpha_artifact_present:
+        blockers.append("prediction_market_alpha_map_artifact_missing")
+    if source_artifact_count <= 0:
+        blockers.append("alpha_source_artifacts_missing")
+    if source_artifact_count > 0 and usable_source_rows <= 0:
+        blockers.append("no_usable_alpha_source_rows")
+    if _as_int(broad_same_venue_reprobe, "candidate_count") <= 0:
+        blockers.append("same_venue_reprobe_candidate_context_missing")
+    if shortfall > 0:
+        blockers.append("alpha_map_candidate_pool_shortfall")
+
+    if alpha_artifact_present and ready_count >= minimum_count:
+        status = "alpha_map_artifact_ready_for_bounded_discovery"
+        required_next_action = "review_alpha_map_candidates_against_alternate_family_gate"
+    elif source_artifact_count <= 0:
+        status = "blocked_no_alpha_source_artifacts"
+        required_next_action = "collect_bounded_alpha_source_artifacts_offline"
+    elif usable_source_rows <= 0:
+        status = "blocked_no_usable_alpha_source_rows"
+        required_next_action = "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    else:
+        status = "blocked_alpha_map_artifact_not_materialized"
+        required_next_action = "build_prediction_market_alpha_map_artifact_from_usable_source_rows_offline"
+
+    return {
+        "version": 1,
+        "schema_version": "bounded_prediction_market_alpha_map_generation_package_v1",
+        "advisory_only": True,
+        "not_for_runtime_policy": True,
+        "runtime_policy_eligible": False,
+        "runtime_policy_changed": False,
+        "paper_execution_authorized": False,
+        "live_execution_authorized": False,
+        "ready_for_live_submit": False,
+        "ready_to_load_funds": False,
+        "trading_ready": False,
+        "status": status,
+        "required_next_action": required_next_action,
+        "alpha_map_artifact_present": alpha_artifact_present,
+        "alternate_family_discovery_status": bounded_alternate_family_discovery_experiment_package.get("status"),
+        "source_artifact_count": source_artifact_count,
+        "source_row_count": source_row_count,
+        "usable_source_candidate_row_count": usable_source_rows,
+        "paper_candidate_pool_additions_ready_count": ready_count,
+        "candidate_shortfall_after_generation": shortfall,
+        "blockers": list(dict.fromkeys(blockers)),
+        "next_candidate_family_lane": "polymarket_constraint_graph",
+    }
+
+
 def _paper_canary_row(row: Any) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {
@@ -5849,6 +5942,7 @@ def _build_money_extraction_blocker_plan(
     non_quarantined_residual_gap_repair_proof_disproof_package: Mapping[str, Any] | None = None,
     kill_or_alternate_family_discovery_decision_package: Mapping[str, Any] | None = None,
     bounded_alternate_family_discovery_experiment_package: Mapping[str, Any] | None = None,
+    bounded_prediction_market_alpha_map_generation_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -5928,6 +6022,13 @@ def _build_money_extraction_blocker_plan(
     )
     bounded_alternate_action = str(bounded_alternate_discovery.get("required_next_action") or "")
     bounded_alternate_active = bool(bounded_alternate_discovery.get("status"))
+    alpha_map_generation = (
+        bounded_prediction_market_alpha_map_generation_package
+        if isinstance(bounded_prediction_market_alpha_map_generation_package, Mapping)
+        else {}
+    )
+    alpha_map_generation_action = str(alpha_map_generation.get("required_next_action") or "")
+    alpha_map_generation_active = bool(alpha_map_generation.get("status"))
     candidate_quality_action = str(candidate_quality_repair.get("required_next_action") or "")
     candidate_quality_status = str(candidate_quality_repair.get("status") or "")
     candidate_quality_repair_required = candidate_quality_repair.get("candidate_quality_repair_required") is True
@@ -6010,6 +6111,14 @@ def _build_money_extraction_blocker_plan(
         and bounded_alternate_action
     ):
         paper_pnl_next_action = bounded_alternate_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and alpha_map_generation_active
+        and alpha_map_generation_action
+    ):
+        paper_pnl_next_action = alpha_map_generation_action
     paper_pnl_status = "cleared" if paper_pnl_passed else "blocked"
 
     same_venue_fv_count = _as_int(broad_same_venue_reprobe, "fair_value_available_count")
@@ -6155,6 +6264,23 @@ def _build_money_extraction_blocker_plan(
                 "alternate_family_discovery_shortfall": _as_int(
                     bounded_alternate_discovery,
                     "candidate_shortfall_after_alternate_discovery",
+                ),
+                "alpha_map_generation_status": alpha_map_generation.get("status"),
+                "alpha_map_generation_source_artifact_count": _as_int(
+                    alpha_map_generation,
+                    "source_artifact_count",
+                ),
+                "alpha_map_generation_source_row_count": _as_int(
+                    alpha_map_generation,
+                    "source_row_count",
+                ),
+                "alpha_map_generation_usable_source_candidate_row_count": _as_int(
+                    alpha_map_generation,
+                    "usable_source_candidate_row_count",
+                ),
+                "alpha_map_generation_shortfall": _as_int(
+                    alpha_map_generation,
+                    "candidate_shortfall_after_generation",
                 ),
             },
             "blockers": paper_pnl_blockers,
@@ -7143,6 +7269,16 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             broad_same_venue_reprobe=broad_same_venue_reprobe,
         )
     )
+    bounded_prediction_market_alpha_map_generation_package = (
+        _build_bounded_prediction_market_alpha_map_generation_package(
+            bounded_alternate_family_discovery_experiment_package=(
+                bounded_alternate_family_discovery_experiment_package
+            ),
+            prediction_market_alpha_map=prediction_market_alpha_map,
+            cross_venue_ev=ev,
+            broad_same_venue_reprobe=broad_same_venue_reprobe,
+        )
+    )
     trading_readiness_blocker_burndown = _build_trading_readiness_blocker_burndown(
         strict_fv_gate=single_venue_strict_fv_promotion_gate,
         manual_paper_review_authorization_boundary=single_venue_manual_paper_review_authorization_boundary,
@@ -7195,6 +7331,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         bounded_alternate_family_discovery_experiment_package=(
             bounded_alternate_family_discovery_experiment_package
+        ),
+        bounded_prediction_market_alpha_map_generation_package=(
+            bounded_prediction_market_alpha_map_generation_package
         ),
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
@@ -7298,6 +7437,9 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
         ),
         "bounded_alternate_family_discovery_experiment_package": (
             bounded_alternate_family_discovery_experiment_package
+        ),
+        "bounded_prediction_market_alpha_map_generation_package": (
+            bounded_prediction_market_alpha_map_generation_package
         ),
         "paper_candidate_quality_repair_plan": paper_candidate_quality_repair_plan,
         "paper_pnl_lcb_review_package": paper_pnl_lcb_review_package,
