@@ -11,7 +11,8 @@ Use these files first when evaluating the repository as a research base:
 
 1. `../../README.md` — operator-facing research-base closeout banner and future-hypothesis rule.
 2. `../reports/2026-05-19-ai-screener-closeout.md` — final closeout report and preservation guidance.
-3. `2026-05-17-money-extraction-blocker-action-plan.md` — historical evidence trail that led to closeout; not an active roadmap.
+3. `2026-05-19-weather-official-source-proof-plan.md` — new bounded BUILD_PROOF plan for a weather / official-source hypothesis; not live trading authorization.
+4. `2026-05-17-money-extraction-blocker-action-plan.md` — historical evidence trail that led to closeout; not an active roadmap.
 
 ## Historical / superseded working plans
 
