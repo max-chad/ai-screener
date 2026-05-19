@@ -6125,6 +6125,73 @@ def test_cross_venue_alpha_family_repair_package_routes_mixed_context_triage_bef
     assert package["frontier_rows"][1]["runtime_policy_eligible"] is False
 
 
+
+def test_cross_venue_alpha_family_repair_package_blocks_unknown_context_before_identity_repair() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 1,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 1,
+                "missing_settlement_source": 1,
+                "missing_target_price": 1,
+                "missing_underlying": 1,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-unknown",
+                        "venue_token_id": "tok-unknown",
+                        "question": "Will Acme announce a new product by Friday?",
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-btc",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                    },
+                }
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 1},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_unknown_identity_triage_before_identity_repair"
+    assert package["primary_blocker"] == "unknown_polymarket_context_before_contract_identity_repair"
+    assert package["required_next_action"] == "classify_unknown_polymarket_context_or_expand_next_alpha_family_offline"
+    assert package["contract_identity_triage_counts"] == {"unknown_context": 1}
+    assert package["identity_triage_repair_actions"] == ["classify_unknown_polymarket_context_before_identity_repair"]
+    assert package["frontier_rows"][0]["left_context_classification"] == "unknown_context"
+    assert package["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][0]["live_execution_authorized"] is False
+    assert package["frontier_rows"][0]["runtime_policy_eligible"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
 def test_cross_venue_alpha_family_repair_package_not_selected_before_alpha_expansion() -> None:
     module = _load_module()
 

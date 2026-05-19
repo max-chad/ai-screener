@@ -5020,6 +5020,14 @@ def _build_cross_venue_alpha_family_repair_package(
         status = "blocked_cross_venue_mixed_identity_triage_before_identity_repair"
         primary_blocker = "mixed_polymarket_context_triage_before_contract_identity_repair"
         required_next_action = "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    elif (
+        contract_identity_blocker_count > 0
+        and identity_triage_total > 0
+        and unknown_context_identity_count == identity_triage_total
+    ):
+        status = "blocked_cross_venue_unknown_identity_triage_before_identity_repair"
+        primary_blocker = "unknown_polymarket_context_before_contract_identity_repair"
+        required_next_action = "classify_unknown_polymarket_context_or_expand_next_alpha_family_offline"
     elif contract_identity_blocker_count > 0 or exact_pair_count <= 0:
         status = "blocked_contract_identity_repair_before_fee_ev_revalidation"
         primary_blocker = "missing_contract_identity_terms"
