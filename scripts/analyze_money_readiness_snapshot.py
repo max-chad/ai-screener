@@ -4795,6 +4795,10 @@ _NON_CRYPTO_POLYMARKET_CONTEXT_TERMS = (
     "tournament",
     "team ",
     "wins ",
+    "spacex",
+    "ipo day",
+    "fifa",
+    "world cup",
 )
 _CRYPTO_PRICE_CONTEXT_TERMS = (
     " btc",

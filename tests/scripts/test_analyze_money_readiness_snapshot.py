@@ -6126,6 +6126,91 @@ def test_cross_venue_alpha_family_repair_package_routes_mixed_context_triage_bef
 
 
 
+def test_cross_venue_alpha_family_repair_package_classifies_observed_spacex_and_fifa_rows_as_non_crypto() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 2,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 2,
+                "missing_settlement_source": 2,
+                "missing_target_price": 2,
+                "missing_underlying": 2,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-spacex",
+                        "venue_token_id": "tok-spacex",
+                        "question": (
+                            "Will SpaceX's market cap be between $1.0T and $1.5T "
+                            "at market close on IPO day?"
+                        ),
+                        "slug": (
+                            "will-spacexs-market-cap-be-between-1pt0t-and-1pt5t-at-market-close-"
+                            "on-ipo-day"
+                        ),
+                        "side": "yes",
+                        "paper_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC", "venue_market_id": "hl-btc"},
+                },
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-fifa",
+                        "venue_token_id": "tok-fifa",
+                        "question": "Will Africa win the 2026 FIFA World Cup?",
+                        "slug": "will-africa-win-the-2026-fifa-world-cup",
+                        "side": "no",
+                        "live_execution_authorized": True,
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC", "venue_market_id": "hl-btc"},
+                },
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 2},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_discovery_narrowing_before_identity_repair"
+    assert package["required_next_action"] == "narrow_cross_venue_discovery_to_crypto_price_binary_rows_or_expand_next_alpha_family_offline"
+    assert package["contract_identity_triage_counts"] == {"non_crypto_polymarket_context": 2}
+    assert [row["left_context_classification"] for row in package["frontier_rows"]] == [
+        "non_crypto_polymarket_context",
+        "non_crypto_polymarket_context",
+    ]
+    assert all(row["paper_execution_authorized"] is False for row in package["frontier_rows"])
+    assert all(row["live_execution_authorized"] is False for row in package["frontier_rows"])
+    assert all(row["runtime_policy_eligible"] is False for row in package["frontier_rows"])
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
 def test_cross_venue_alpha_family_repair_package_blocks_unknown_context_before_identity_repair() -> None:
     module = _load_module()
 
