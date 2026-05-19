@@ -6628,6 +6628,69 @@ def test_existential_status_redirects_exhausted_constraint_graph_lane_to_next_al
 
 
 
+def test_alpha_generation_recommends_project_closeout_when_final_family_proof_has_zero_usable_candidates() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 102,
+            "candidate_count": 0,
+            "no_edge_count": 19,
+            "blocked_count": 32,
+            "blocker_counts": {"missing_rules_provenance": 23, "constraint_not_exact": 9},
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "repair_row_count": 23,
+            "materialized_named_source_group_count": 0,
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families",
+            "strict_fv_linkage_decision": "kill_unlinked_family_or_expand_next_alpha_family",
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 10, "wide_spread": 6},
+        },
+    )
+
+    assert package["status"] == "blocked_current_candidate_lanes_falsified"
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["alpha_map_positive_edge_candidate_count"] == 0
+    assert package["usable_source_candidate_row_count"] == 0
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert package["final_bounded_proof_disproof_attempted"] is True
+    assert package["project_closeout_review_recommended"] is True
+    assert package["recommended_operator_decision"] == "close_or_radically_pivot_project_before_more_engineering"
+    assert package["kill_criteria_triggered"] == [
+        "zero_usable_candidate_rows_after_final_family_expansion",
+        "zero_positive_edge_candidates_after_final_family_expansion",
+        "candidate_pool_shortfall_after_final_family_expansion",
+        "constraint_graph_lane_falsified",
+        "same_venue_strict_fv_lane_falsified",
+    ]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
 def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk_fill_proof() -> None:
     module = _load_module()
 

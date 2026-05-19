@@ -1,19 +1,23 @@
 # Plans registry — current vs historical
 
-Updated: 2026-05-17
+Updated: 2026-05-19
 
-## Current canonical plan set
+## Current canonical status
 
-Use these files first when continuing monetization / trading-readiness work:
+The current alpha hypothesis is closed. Do **not** use older monetization or
+trading-readiness plans as active continuation instructions.
 
-1. `2026-05-16-monetization-action-plan-and-local-ci.md` — canonical active roadmap for PR #32 and local/self-hosted CI validation.
-2. `2026-05-16-paper-pnl-lcb-and-hyperliquid-coverage-plan.md` — paper PnL / LCB and Hyperliquid coverage requirements; baseline PR references are historical, but the implementation status is audited in `2026-05-17-plan-implementation-audit.md`.
-3. `2026-05-16-trading-readiness-blocker-burndown.md` — blocker ordering and safety boundaries; baseline PR references are historical, but current implementation truth is audited in `2026-05-17-plan-implementation-audit.md`.
-4. `2026-05-17-plan-implementation-audit.md` — current branch-vs-plan audit and remaining blockers.
+Use these files first when evaluating the repository as a research base:
+
+1. `../../README.md` — operator-facing research-base closeout banner and future-hypothesis rule.
+2. `../reports/2026-05-19-ai-screener-closeout.md` — final closeout report and preservation guidance.
+3. `2026-05-17-money-extraction-blocker-action-plan.md` — historical evidence trail that led to closeout; not an active roadmap.
 
 ## Historical / superseded working plans
 
-Older dated files are kept for provenance, not as active instructions. Prefer the current canonical set above unless a task explicitly asks for historical reconstruction.
+Older dated files are kept for provenance, not as active instructions. They must
+not be treated as approval to continue the closed alpha hypothesis unless a task
+explicitly asks for historical reconstruction.
 
 Notable superseded groups:
 
@@ -28,12 +32,13 @@ Notable superseded groups:
 - Before continuing work, check:
   1. `git status --short --branch`
   2. current PR body/state
-  3. `2026-05-17-plan-implementation-audit.md`
+  3. final closeout report
   4. latest `scripts/analyze_money_readiness_snapshot.py --pretty` output
 
 ## Current safety truth
 
-As of PR #32 / `bot/20260517-paper-pnl-lcb-proof`, all trading/funding/runtime flags remain fail-closed:
+As of the 2026-05-19 research-base closeout, all trading/funding/runtime flags
+remain fail-closed:
 
 - `paper_execution_authorized=false`
 - `live_execution_authorized=false`

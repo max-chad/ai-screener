@@ -1,6 +1,8 @@
 # Money Extraction Blocker Action Plan
 
-> **For Hermes:** Continue this plan in the current ai-screener monetization work package with strict TDD, bounded diff-only review, and fail-closed paper/live/funding semantics. Use this as the concise operator plan for turning current paper evidence into money-readiness without weakening gates.
+> **Closeout supersession — 2026-05-19:** This file is historical evidence, not an active continuation plan. The current alpha hypothesis is closed and the repository is preserved as a research base. See `../reports/2026-05-19-ai-screener-closeout.md` and `../../README.md` before using any older roadmap text.
+
+> **For Hermes:** Do not continue this monetization work package as the current alpha. Use this file only as the audit trail for why the closeout decision was made, unless the user explicitly asks for historical reconstruction.
 
 **Goal:** Convert the current “paper canary evidence exists, but money extraction is blocked” state into an explicit, machine-readable blocker/action plan and then burn down blockers in order.
 

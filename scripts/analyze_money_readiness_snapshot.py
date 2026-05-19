@@ -5656,6 +5656,37 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         status = "blocked_alpha_map_artifact_not_materialized"
         required_next_action = "build_prediction_market_alpha_map_artifact_from_usable_source_rows_offline"
 
+    final_bounded_proof_disproof_attempted = status == "blocked_current_candidate_lanes_falsified"
+    kill_criteria_triggered: list[str] = []
+    if final_bounded_proof_disproof_attempted and usable_source_rows <= 0:
+        kill_criteria_triggered.append("zero_usable_candidate_rows_after_final_family_expansion")
+    if final_bounded_proof_disproof_attempted and positive_edge_count <= 0:
+        kill_criteria_triggered.append("zero_positive_edge_candidates_after_final_family_expansion")
+    if final_bounded_proof_disproof_attempted and shortfall > 0:
+        kill_criteria_triggered.append("candidate_pool_shortfall_after_final_family_expansion")
+    if final_bounded_proof_disproof_attempted and graph_provenance_exhausted:
+        kill_criteria_triggered.append("constraint_graph_lane_falsified")
+    if final_bounded_proof_disproof_attempted and same_venue_spread_falsified:
+        kill_criteria_triggered.append("same_venue_spread_lane_falsified")
+    if final_bounded_proof_disproof_attempted and same_venue_strict_fv_falsified:
+        kill_criteria_triggered.append("same_venue_strict_fv_lane_falsified")
+    project_closeout_review_recommended = (
+        final_bounded_proof_disproof_attempted
+        and "zero_usable_candidate_rows_after_final_family_expansion" in kill_criteria_triggered
+        and "zero_positive_edge_candidates_after_final_family_expansion" in kill_criteria_triggered
+        and "candidate_pool_shortfall_after_final_family_expansion" in kill_criteria_triggered
+        and (
+            "constraint_graph_lane_falsified" in kill_criteria_triggered
+            or "same_venue_spread_lane_falsified" in kill_criteria_triggered
+            or "same_venue_strict_fv_lane_falsified" in kill_criteria_triggered
+        )
+    )
+    recommended_operator_decision = (
+        "close_or_radically_pivot_project_before_more_engineering"
+        if project_closeout_review_recommended
+        else "continue_bounded_offline_proof_disproof"
+    )
+
     return {
         "version": 1,
         "schema_version": "bounded_prediction_market_alpha_map_generation_package_v1",
@@ -5691,6 +5722,10 @@ def _build_bounded_prediction_market_alpha_map_generation_package(
         "alpha_map_edge_proof_required_terms": alpha_edge_proof_required_terms,
         "alpha_map_edge_proof_frontier_candidates": alpha_edge_proof_frontier_candidates,
         "candidate_shortfall_after_generation": shortfall,
+        "final_bounded_proof_disproof_attempted": final_bounded_proof_disproof_attempted,
+        "project_closeout_review_recommended": project_closeout_review_recommended,
+        "recommended_operator_decision": recommended_operator_decision,
+        "kill_criteria_triggered": kill_criteria_triggered,
         "blockers": list(dict.fromkeys(blockers)),
         "next_candidate_family_lane": next_candidate_family_lane,
         "next_candidate_family_lanes": next_candidate_family_lanes,
