@@ -5781,6 +5781,7 @@ def test_cross_venue_alpha_family_repair_package_classifies_full_frontier_fail_c
                         "target_price": None,
                         "settlement_source": None,
                         "side": "yes",
+                        "question": "Will Bitcoin be above $76,885 on May 19?",
                     },
                     "right": {
                         "venue": "hyperliquid",
@@ -5838,6 +5839,135 @@ def test_cross_venue_alpha_family_repair_package_classifies_full_frontier_fail_c
     assert package["ready_to_load_funds"] is False
     assert package["runtime_policy_eligible"] is False
     assert package["trading_ready"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_routes_non_crypto_polymarket_pairs_to_discovery_narrowing() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 1,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 1,
+                "missing_settlement_source": 1,
+                "missing_target_price": 1,
+                "missing_underlying": 1,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-election",
+                        "venue_token_id": "tok-election",
+                        "rules_text": (
+                            "This market resolves according to the candidate who wins a UK parliamentary "
+                            "by-election. The resolution source is Wigan Council. Any disputed official "
+                            "filing price will be reported in USD."
+                        ),
+                        "side": "yes",
+                        "paper_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-btc",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                        "side": "above",
+                    },
+                }
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 1, "ev_available_count": 0, "positive_after_cost_count": 0},
+        hyperliquid_probability={"available_count": 0, "unavailable_reason_counts": {}},
+    )
+
+    assert package["status"] == "blocked_cross_venue_discovery_narrowing_before_identity_repair"
+    assert package["primary_blocker"] == "non_crypto_polymarket_context_in_cross_venue_frontier"
+    assert package["required_next_action"] == "narrow_cross_venue_discovery_to_crypto_price_binary_rows_or_expand_next_alpha_family_offline"
+    assert package["contract_identity_triage_counts"] == {"non_crypto_polymarket_context": 1}
+    assert package["frontier_rows"][0]["left_context_classification"] == "non_crypto_polymarket_context"
+    assert package["frontier_rows"][0]["required_next_action"] == "drop_non_crypto_polymarket_pair_or_narrow_cross_venue_discovery"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][0]["runtime_policy_eligible"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_blocks_identity_repair_when_source_context_missing() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 1,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 1,
+                "missing_settlement_source": 1,
+                "missing_target_price": 1,
+                "missing_underlying": 1,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_expiry"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-without-context",
+                        "venue_token_id": "tok-without-context",
+                        "side": "yes",
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-btc",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                    },
+                }
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 1},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_identity_triage_context_missing"
+    assert package["primary_blocker"] == "polymarket_source_context_missing_for_identity_triage"
+    assert package["required_next_action"] == "materialize_polymarket_question_title_slug_context_for_cross_venue_identity_triage"
+    assert package["contract_identity_triage_counts"] == {"source_context_missing": 1}
+    assert package["frontier_rows"][0]["left_context_classification"] == "source_context_missing"
+    assert package["frontier_rows"][0]["required_next_action"] == "materialize_source_context_before_contract_identity_repair"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
 
 
 def test_cross_venue_alpha_family_repair_package_not_selected_before_alpha_expansion() -> None:

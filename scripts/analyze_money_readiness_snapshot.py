@@ -4737,6 +4737,92 @@ def _build_prediction_market_alpha_family_expansion_package(
     }
 
 
+_CRYPTO_UNDERLYINGS = {"BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "HYPE"}
+_NON_CRYPTO_POLYMARKET_CONTEXT_TERMS = (
+    " election",
+    "by-election",
+    "parliament",
+    "candidate",
+    "president",
+    "resign",
+    "council",
+    "ufc",
+    "rankings",
+    "tournament",
+    "team ",
+    "wins ",
+)
+_CRYPTO_PRICE_CONTEXT_TERMS = (
+    " btc",
+    "bitcoin",
+    " eth",
+    "ethereum",
+    " sol",
+    "solana",
+    " xrp",
+    " doge",
+    "bnb",
+    "hype",
+)
+
+
+def _cross_venue_left_context_classification(left: Mapping[str, Any], right: Mapping[str, Any]) -> str:
+    right_underlying = _strict_text(right.get("underlying")).upper()
+    if right_underlying not in _CRYPTO_UNDERLYINGS:
+        return "unknown_context"
+    text_parts = [
+        _strict_text(left.get("question")),
+        _strict_text(left.get("title")),
+        _strict_text(left.get("event_title")),
+        _strict_text(left.get("slug")),
+        _strict_text(left.get("event_slug")),
+        _strict_text(left.get("rules_text")),
+    ]
+    non_empty_parts = [part for part in text_parts if part]
+    if not non_empty_parts:
+        return "source_context_missing"
+    context = f" {' '.join(non_empty_parts).lower()} "
+    if any(term in context for term in _CRYPTO_PRICE_CONTEXT_TERMS):
+        return "possible_crypto_price_context"
+    if any(term in context for term in _NON_CRYPTO_POLYMARKET_CONTEXT_TERMS):
+        return "non_crypto_polymarket_context"
+    return "unknown_context"
+
+
+def _cross_venue_row_required_next_action(classification: str) -> str:
+    if classification == "source_context_missing":
+        return "materialize_source_context_before_contract_identity_repair"
+    if classification == "non_crypto_polymarket_context":
+        return "drop_non_crypto_polymarket_pair_or_narrow_cross_venue_discovery"
+    return "repair_or_falsify_cross_venue_contract_identity_terms_for_pair"
+
+
+def _cross_venue_identity_triage_counts(cross_venue_outcome_arbitrage: Mapping[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    raw_rows = cross_venue_outcome_arbitrage.get("rows", [])
+    if not isinstance(raw_rows, Sequence) or isinstance(raw_rows, (str, bytes, bytearray)):
+        return counts
+    identity_keys = {"missing_underlying", "missing_expiry", "missing_target_price", "missing_settlement_source"}
+    for raw in raw_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        reasons = [
+            str(reason)
+            for reason in raw.get("equivalence_reasons", [])
+            if isinstance(reason, str) and reason.strip()
+        ]
+        blocked_reason = _strict_text(raw.get("blocked_reason"))
+        if not identity_keys.intersection(reasons) and blocked_reason not in identity_keys:
+            continue
+        left_raw = raw.get("left")
+        right_raw = raw.get("right")
+        left: Mapping[str, Any] = left_raw if isinstance(left_raw, Mapping) else {}
+        right: Mapping[str, Any] = right_raw if isinstance(right_raw, Mapping) else {}
+        classification = _cross_venue_left_context_classification(left, right)
+        counts[classification] = counts.get(classification, 0) + 1
+    return counts
+
+
 def _cross_venue_alpha_frontier_rows(
     cross_venue_outcome_arbitrage: Mapping[str, Any], *, limit: int = 3
 ) -> list[dict[str, Any]]:
@@ -4760,6 +4846,7 @@ def _cross_venue_alpha_frontier_rows(
             if isinstance(reason, str) and reason.strip()
         ]
         blocked_reason = _strict_text(raw.get("blocked_reason")) or (reasons[0] if reasons else "unknown")
+        classification = _cross_venue_left_context_classification(left, right)
         rows.append(
             {
                 "blocked_reason": blocked_reason,
@@ -4771,6 +4858,7 @@ def _cross_venue_alpha_frontier_rows(
                 "left_expiry_ts_utc": left.get("expiry_ts_utc"),
                 "left_target_price": left.get("target_price"),
                 "left_settlement_source": _strict_text(left.get("settlement_source")),
+                "left_context_classification": classification,
                 "right_market_id": _strict_text(right.get("venue_market_id")),
                 "right_token_id": _strict_text(right.get("venue_token_id")) or _strict_text(right.get("asset_id")),
                 "right_side": _strict_text(right.get("side")),
@@ -4778,7 +4866,7 @@ def _cross_venue_alpha_frontier_rows(
                 "right_expiry_ts_utc": right.get("expiry_ts_utc"),
                 "right_target_price": right.get("target_price"),
                 "right_settlement_source": _strict_text(right.get("settlement_source")),
-                "required_next_action": "repair_or_falsify_cross_venue_contract_identity_terms_for_pair",
+                "required_next_action": _cross_venue_row_required_next_action(classification),
                 "paper_execution_authorized": False,
                 "live_execution_authorized": False,
                 "runtime_policy_eligible": False,
@@ -4850,8 +4938,28 @@ def _build_cross_venue_alpha_family_repair_package(
     exact_pair_count = _as_int(cross_venue_outcome_arbitrage, "exact_pair_count")
     ev_available_count = _as_int(cross_venue_ev, "ev_available_count")
     positive_after_cost_count = _as_int(cross_venue_ev, "positive_after_cost_count")
+    contract_identity_triage_counts = _cross_venue_identity_triage_counts(cross_venue_outcome_arbitrage)
+    identity_triage_total = sum(contract_identity_triage_counts.values())
+    non_crypto_identity_count = contract_identity_triage_counts.get("non_crypto_polymarket_context", 0)
+    missing_context_identity_count = contract_identity_triage_counts.get("source_context_missing", 0)
 
-    if contract_identity_blocker_count > 0 or exact_pair_count <= 0:
+    if (
+        contract_identity_blocker_count > 0
+        and identity_triage_total > 0
+        and missing_context_identity_count == identity_triage_total
+    ):
+        status = "blocked_cross_venue_identity_triage_context_missing"
+        primary_blocker = "polymarket_source_context_missing_for_identity_triage"
+        required_next_action = "materialize_polymarket_question_title_slug_context_for_cross_venue_identity_triage"
+    elif (
+        contract_identity_blocker_count > 0
+        and identity_triage_total > 0
+        and non_crypto_identity_count == identity_triage_total
+    ):
+        status = "blocked_cross_venue_discovery_narrowing_before_identity_repair"
+        primary_blocker = "non_crypto_polymarket_context_in_cross_venue_frontier"
+        required_next_action = "narrow_cross_venue_discovery_to_crypto_price_binary_rows_or_expand_next_alpha_family_offline"
+    elif contract_identity_blocker_count > 0 or exact_pair_count <= 0:
         status = "blocked_contract_identity_repair_before_fee_ev_revalidation"
         primary_blocker = "missing_contract_identity_terms"
         required_next_action = "repair_or_falsify_polymarket_contract_identity_terms_before_cross_venue_fee_ev_revalidation"
@@ -4892,6 +5000,7 @@ def _build_cross_venue_alpha_family_repair_package(
         "fee_state_counts": _int_count_dict(cross_venue_ev, "fee_state_counts")
         or _int_count_dict(cross_venue_outcome_arbitrage, "fee_state_counts"),
         "hyperliquid_probability_unavailable_reason_counts": probability_unavailable_counts,
+        "contract_identity_triage_counts": contract_identity_triage_counts,
         "runtime_policy_probability_bridge_enabled": False,
         "sample_limited_counts": False,
         "frontier_rows": _cross_venue_alpha_frontier_rows(cross_venue_outcome_arbitrage),
