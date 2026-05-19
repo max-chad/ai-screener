@@ -3324,6 +3324,38 @@ def test_same_venue_strict_repair_separates_linkable_and_unlinked_survivor_famil
     assert package["strict_fv_linkage_unlinked_candidate_count"] == 1
     assert package["strict_fv_linkage_linkable_families"] == ["orderbook_imbalance_reversion"]
     assert package["strict_fv_linkage_missing_families"] == ["spread_dislocation_mean_reversion"]
+    assert package["strict_fv_link_materialization_candidate_count"] == 1
+    assert package["strict_fv_unlinked_candidate_kill_count"] == 1
+    assert package["strict_fv_link_materialization_rows"] == [
+        {
+            "candidate_key": "linkable-tight",
+            "family": "orderbook_imbalance_reversion",
+            "market_id": "m1",
+            "token_id": "t1",
+            "trade_side": "sell",
+            "requested_notional": 1.0,
+            "spread_bps": 20.0,
+            "strict_fv_materialization_status": "ready_to_materialize_offline_strict_fv_link",
+            "strict_fv_source_segment": "obi@1",
+            "strict_fv_source_scope": "shadow_or_accepted_scorecard_frontier_offline_only",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        }
+    ]
+    assert package["strict_fv_unlinked_candidate_kill_rows"] == [
+        {
+            "candidate_key": "unlinked-tight",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m2",
+            "token_id": "t2",
+            "trade_side": "buy",
+            "strict_fv_materialization_status": "blocked_no_accepted_strict_fv_linkage_kill_or_expand_family",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        }
+    ]
     assert package["rows"][0]["strict_fv_linkage_status"] == "ready_for_strict_fv_link_materialization"
     assert package["rows"][1]["strict_fv_linkage_status"] == "blocked_no_accepted_strict_fv_linkage"
     assert package["rows"][0]["paper_execution_authorized"] is False

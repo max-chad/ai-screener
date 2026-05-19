@@ -1964,6 +1964,7 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         }
     )
     strict_fv_available_families: set[str] = set()
+    strict_fv_source_by_family: dict[str, Mapping[str, Any]] = {}
     if isinstance(forecast_scorecard_repair, Mapping):
         strict_review = forecast_scorecard_repair.get("strict_fv_calibration_review", {})
         if isinstance(strict_review, Mapping):
@@ -1975,11 +1976,13 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
                     family = _strict_text(raw.get("family"))
                     if family:
                         strict_fv_available_families.add(family)
+                        strict_fv_source_by_family.setdefault(family, raw)
         for raw in forecast_scorecard_repair.get("accepted_segment_rows", []) or []:
             if isinstance(raw, Mapping):
                 family = _strict_text(raw.get("family"))
                 if family:
                     strict_fv_available_families.add(family)
+                    strict_fv_source_by_family.setdefault(family, raw)
     strict_fv_linkable_families = [
         family for family in strict_fv_linkage_families if family in strict_fv_available_families
     ]
@@ -2016,6 +2019,43 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         for row in strict_fv_linkage_rows
         if _strict_text(row.get("family")) in strict_fv_missing_families
     )
+    strict_fv_link_materialization_rows: list[dict[str, Any]] = []
+    strict_fv_unlinked_candidate_kill_rows: list[dict[str, Any]] = []
+    for row in strict_fv_linkage_rows:
+        family = _strict_text(row.get("family"))
+        if family in strict_fv_linkable_families:
+            source = strict_fv_source_by_family.get(family, {})
+            strict_fv_link_materialization_rows.append(
+                {
+                    "candidate_key": row.get("candidate_key"),
+                    "family": family,
+                    "market_id": row.get("market_id"),
+                    "token_id": row.get("token_id"),
+                    "trade_side": row.get("trade_side"),
+                    "requested_notional": row.get("requested_notional"),
+                    "spread_bps": row.get("spread_bps"),
+                    "strict_fv_materialization_status": "ready_to_materialize_offline_strict_fv_link",
+                    "strict_fv_source_segment": source.get("segment") if isinstance(source, Mapping) else None,
+                    "strict_fv_source_scope": "shadow_or_accepted_scorecard_frontier_offline_only",
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "runtime_policy_eligible": False,
+                }
+            )
+        elif family in strict_fv_missing_families:
+            strict_fv_unlinked_candidate_kill_rows.append(
+                {
+                    "candidate_key": row.get("candidate_key"),
+                    "family": family,
+                    "market_id": row.get("market_id"),
+                    "token_id": row.get("token_id"),
+                    "trade_side": row.get("trade_side"),
+                    "strict_fv_materialization_status": "blocked_no_accepted_strict_fv_linkage_kill_or_expand_family",
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "runtime_policy_eligible": False,
+                }
+            )
     for row in rows:
         if (
             row.get("candidate_pool_survives_spread_filter") is True
@@ -2106,6 +2146,10 @@ def _build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
         "strict_fv_linkage_missing_families": strict_fv_missing_families,
         "strict_fv_linkage_linkable_families": strict_fv_linkable_families,
         "strict_fv_linkage_available_families": sorted(strict_fv_available_families),
+        "strict_fv_link_materialization_candidate_count": len(strict_fv_link_materialization_rows),
+        "strict_fv_unlinked_candidate_kill_count": len(strict_fv_unlinked_candidate_kill_rows),
+        "strict_fv_link_materialization_rows": strict_fv_link_materialization_rows[: max(0, int(limit))],
+        "strict_fv_unlinked_candidate_kill_rows": strict_fv_unlinked_candidate_kill_rows[: max(0, int(limit))],
         "spread_reprobe_already_fresh": spread_reprobe_already_fresh,
         "spread_survivor_shortfall": spread_survivor_shortfall,
         "candidate_pool_after_spread_filter_count": candidate_pool_after_spread_filter_count,
