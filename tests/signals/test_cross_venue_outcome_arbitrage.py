@@ -16,6 +16,7 @@ def _market(
     underlying: str | None = "HYPE",
     contract_class: str | None = "priceBinary",
     target: float | None = 34.5,
+    source_context: dict[str, str] | None = None,
 ) -> NormalizedOutcomeMarket:
     asset_id = f"{venue}-{side}"
     book = NormalizedOrderBook.from_levels(
@@ -43,6 +44,7 @@ def _market(
         book=book,
         rules_text=rules_text,
         rules_source=rules_source,
+        source_context=source_context,
     )
 
 
@@ -125,7 +127,17 @@ def test_cross_venue_outcome_arbitrage_fallback_fee_blocks_opportunity_readiness
 
 
 def test_cross_venue_outcome_arbitrage_reports_non_exact_reason_samples() -> None:
-    polymarket = _market(venue="polymarket", side="yes", bid=0.47, ask=0.48)
+    polymarket = _market(
+        venue="polymarket",
+        side="yes",
+        bid=0.47,
+        ask=0.48,
+        source_context={
+            "question": "Will Bitcoin be above $100,000 on December 31?",
+            "title": "BTC year-end price",
+            "slug": "bitcoin-above-100000-december-31",
+        },
+    )
     hyperliquid = _market(
         venue="hyperliquid",
         side="side_0",
@@ -157,6 +169,9 @@ def test_cross_venue_outcome_arbitrage_reports_non_exact_reason_samples() -> Non
     assert sample["left"]["venue"] == "polymarket"
     assert sample["right"]["venue"] == "hyperliquid"
     assert sample["right"]["underlying"] is None
+    assert sample["left"]["question"] == "Will Bitcoin be above $100,000 on December 31?"
+    assert sample["left"]["title"] == "BTC year-end price"
+    assert sample["left"]["slug"] == "bitcoin-above-100000-december-31"
     assert "rules_text" not in sample["left"]
     assert len(samples["missing_target_price"]) == 1
 

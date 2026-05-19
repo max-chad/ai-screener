@@ -61,6 +61,7 @@ def test_money_readiness_snapshot_surfaces_fee_provenance_blockers(tmp_path) -> 
     summary = _load_module().build_summary(tmp_path)
 
     assert summary["cross_venue_outcome_arbitrage"]["fee_provenance_blocked_count"] == 0
+    assert "rows" not in summary["cross_venue_outcome_arbitrage"]
     assert summary["cross_venue_ev"]["fee_provenance_blocked_count"] == 2
     assert summary["cross_venue_ev"]["requires_fee_provenance"] is True
 
@@ -2049,7 +2050,10 @@ def test_money_readiness_snapshot_surfaces_broad_same_venue_reprobe_artifact_fai
     assert queue["advisory_only"] is True
     assert queue["paper_execution_authorized"] is False
     assert queue["live_execution_authorized"] is False
-    assert queue["repair_bucket_counts"] == {"missing_requested_notional": 2, "missing_strict_fv_linkage": 2}
+    assert queue["repair_bucket_counts"] == {"missing_requested_notional": 1, "missing_strict_fv_linkage": 2}
+    assert queue["repair_rows"][0]["requested_notional"] == 1.0
+    assert queue["repair_rows"][0]["requested_notional_materialized_from"] == "top_of_book_capacity_notional"
+    assert queue["repair_rows"][0]["requested_notional_materialization_advisory_only"] is True
     repair = summary["forecast_scorecard_repair"]
     assert repair["artifact_available"] is True
     assert repair["repair_experiment_recommended"] is True
@@ -3052,6 +3056,613 @@ def test_same_venue_reprobe_repair_queue_uses_full_artifact_rows_not_summary_sam
     assert queue["repair_bucket_counts"] == {"missing_requested_notional": 1, "missing_strict_fv_linkage": 1}
     assert queue["repair_rows"][0]["paper_execution_authorized"] is False
     assert queue["repair_rows"][0]["live_execution_authorized"] is False
+
+
+def test_same_venue_strict_repair_uses_full_reprobe_counts_not_limited_rows() -> None:
+    module = _load_module()
+    rows = [
+        {
+            "candidate_key": "tight-a",
+            "requested_notional": 0.0,
+            "fair_value_probability_available": False,
+            "spread_bps": 25.0,
+            "max_spread_bps": 500.0,
+        },
+        {
+            "candidate_key": "wide-b",
+            "requested_notional": 0.0,
+            "fair_value_probability_available": False,
+            "spread_bps": 900.0,
+            "max_spread_bps": 500.0,
+        },
+        {
+            "candidate_key": "tight-c",
+            "requested_notional": 0.0,
+            "fair_value_probability_available": False,
+            "spread_bps": 30.0,
+            "max_spread_bps": 500.0,
+        },
+    ]
+    queue = module._build_same_venue_reprobe_repair_queue(
+        {"candidate_count": 3, "fresh_quote_candidate_count": 3, "rows": rows},
+        limit=1,
+    )
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue=queue,
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        limit=1,
+    )
+
+    assert [row["candidate_key"] for row in package["rows"]] == ["tight-a"]
+    assert package["candidate_pool_after_spread_filter_count"] == 2
+    assert package["spread_failed_deferred_row_count"] == 1
+    assert package["repair_track_counts"] == {
+        "requested_notional_materialization": 2,
+        "strict_fv_linkage_materialization": 2,
+        "spread_filter_or_fresh_reprobe": 1,
+    }
+    assert package["deferred_repair_track_counts"] == {
+        "requested_notional_materialization": 1,
+        "strict_fv_linkage_materialization": 1,
+    }
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_same_venue_reprobe_repair_queue_materializes_bounded_advisory_requested_notional_from_top_of_book() -> None:
+    module = _load_module()
+
+    queue = module._build_same_venue_reprobe_repair_queue(
+        {
+            "artifact_present": True,
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "rows": [
+                {
+                    "candidate_key": "tight-top-book",
+                    "family": "spread_dislocation_mean_reversion",
+                    "top_of_book_capacity_notional": 250.0,
+                    "fill_realism_blockers": ["missing_requested_notional"],
+                    "fair_value_probability_available": False,
+                    "spread_bps": 25.0,
+                    "max_spread_bps": 500.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "zero-top-book",
+                    "family": "spread_dislocation_mean_reversion",
+                    "top_of_book_capacity_notional": 0.0,
+                    "fill_realism_blockers": ["missing_requested_notional"],
+                    "fair_value_probability_available": False,
+                    "spread_bps": 30.0,
+                    "max_spread_bps": 500.0,
+                },
+            ],
+        },
+        limit=2,
+    )
+
+    assert queue["repair_bucket_counts"] == {
+        "missing_requested_notional": 1,
+        "missing_strict_fv_linkage": 2,
+    }
+    assert queue["surviving_spread_repair_bucket_counts"] == {
+        "missing_requested_notional": 1,
+        "missing_strict_fv_linkage": 2,
+    }
+    repaired = queue["repair_rows"][0]
+    assert repaired["candidate_key"] == "tight-top-book"
+    assert repaired["repair_buckets"] == ["missing_strict_fv_linkage"]
+    assert repaired["requested_notional"] == 1.0
+    assert repaired["requested_notional_materialized_from"] == "top_of_book_capacity_notional"
+    assert repaired["requested_notional_materialization_advisory_only"] is True
+    assert repaired["paper_execution_authorized"] is False
+    assert repaired["live_execution_authorized"] is False
+    assert repaired["runtime_policy_eligible"] is False
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            **queue,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 1},
+            "surviving_spread_repair_bucket_counts": {"missing_strict_fv_linkage": 1},
+            "repair_rows": [queue["repair_rows"][0]],
+            "candidate_count": 1,
+            "fresh_quote_candidate_count": 1,
+            "candidate_pool_after_spread_filter_count": 1,
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        limit=2,
+    )
+    assert package["repair_track_counts"] == {"strict_fv_linkage_materialization": 1}
+    assert package["required_next_action"] == "link_accepted_strict_fv_scorecard_segments_for_spread_filtered_same_venue_reprobe"
+    assert package["rows"][0]["row_repair_actions"] == ["link_accepted_strict_fv_scorecard_segment"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+
+def test_same_venue_strict_repair_falsifies_survivor_family_without_accepted_strict_fv_linkage() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "artifact_present": True,
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 2},
+            "surviving_spread_repair_bucket_counts": {"missing_strict_fv_linkage": 2},
+            "candidate_pool_after_spread_filter_count": 2,
+            "repair_rows": [
+                {
+                    "candidate_key": "spread-tight-a",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "sell",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 25.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "spread-tight-b",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m2",
+                    "token_id": "t2",
+                    "trade_side": "buy",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 35.0,
+                },
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        forecast_scorecard_repair={
+            "accepted_segment_count": 0,
+            "strict_fv_calibration_review": {
+                "shadow_acceptance_frontier_rows": [
+                    {"family": "semantic_resolution_risk_monitor", "segment": "semantic_resolution_risk_monitor@2"}
+                ]
+            },
+            "repair_priority_rows_by_family": {
+                "spread_dislocation_mean_reversion": [
+                    {"family": "spread_dislocation_mean_reversion", "segment": "spread_dislocation_mean_reversion@1"}
+                ]
+            },
+        },
+    )
+
+    assert package["status"] == "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families"
+    assert package["required_next_action"] == "kill_same_venue_strict_fv_unlinked_family_or_expand_next_alpha_family_offline"
+    assert package["strict_fv_linkage_decision"] == "kill_unlinked_family_or_expand_next_alpha_family"
+    assert package["strict_fv_linkage_candidate_count"] == 2
+    assert package["strict_fv_linkage_missing_family_count"] == 1
+    assert package["strict_fv_linkage_missing_families"] == ["spread_dislocation_mean_reversion"]
+    assert package["strict_fv_linkage_available_families"] == ["semantic_resolution_risk_monitor"]
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_same_venue_strict_repair_separates_linkable_and_unlinked_survivor_families() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "artifact_present": True,
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 2},
+            "surviving_spread_repair_bucket_counts": {"missing_strict_fv_linkage": 2},
+            "candidate_pool_after_spread_filter_count": 2,
+            "repair_rows": [
+                {
+                    "candidate_key": "linkable-tight",
+                    "family": "orderbook_imbalance_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "sell",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 20.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "unlinked-tight",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m2",
+                    "token_id": "t2",
+                    "trade_side": "buy",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 25.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        forecast_scorecard_repair={
+            "strict_fv_calibration_review": {
+                "shadow_acceptance_frontier_rows": [
+                    {"family": "orderbook_imbalance_reversion", "segment": "obi@1"}
+                ]
+            }
+        },
+        limit=5,
+    )
+
+    assert package["status"] == "blocked_mixed_strict_fv_linkable_and_unlinked_survivor_families"
+    assert (
+        package["required_next_action"]
+        == "materialize_available_strict_fv_links_and_kill_unlinked_same_venue_families_offline"
+    )
+    assert package["strict_fv_linkage_decision"] == "partial_linkage_available_with_unlinked_family_kill"
+    assert package["strict_fv_linkage_linkable_candidate_count"] == 1
+    assert package["strict_fv_linkage_unlinked_candidate_count"] == 1
+    assert package["strict_fv_linkage_linkable_families"] == ["orderbook_imbalance_reversion"]
+    assert package["strict_fv_linkage_missing_families"] == ["spread_dislocation_mean_reversion"]
+    assert package["strict_fv_link_materialization_candidate_count"] == 1
+    assert package["strict_fv_unlinked_candidate_kill_count"] == 1
+    assert package["strict_fv_link_materialization_rows"] == [
+        {
+            "candidate_key": "linkable-tight",
+            "family": "orderbook_imbalance_reversion",
+            "market_id": "m1",
+            "token_id": "t1",
+            "trade_side": "sell",
+            "requested_notional": 1.0,
+            "spread_bps": 20.0,
+            "strict_fv_materialization_status": "ready_to_materialize_offline_strict_fv_link",
+            "strict_fv_source_segment": "obi@1",
+            "strict_fv_source_scope": "shadow_or_accepted_scorecard_frontier_offline_only",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        }
+    ]
+    assert package["strict_fv_unlinked_candidate_kill_rows"] == [
+        {
+            "candidate_key": "unlinked-tight",
+            "family": "spread_dislocation_mean_reversion",
+            "market_id": "m2",
+            "token_id": "t2",
+            "trade_side": "buy",
+            "strict_fv_materialization_status": "blocked_no_accepted_strict_fv_linkage_kill_or_expand_family",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        }
+    ]
+    assert package["rows"][0]["strict_fv_linkage_status"] == "ready_for_strict_fv_link_materialization"
+    assert package["rows"][1]["strict_fv_linkage_status"] == "blocked_no_accepted_strict_fv_linkage"
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][1]["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_same_venue_strict_repair_does_not_falsify_when_linkage_rows_are_sample_limited() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "artifact_present": True,
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_strict_fv_linkage": 10},
+            "surviving_spread_repair_bucket_counts": {"missing_strict_fv_linkage": 10},
+            "repair_rows_sampled": True,
+            "candidate_pool_after_spread_filter_count": 10,
+            "repair_rows": [
+                {
+                    "candidate_key": "capped-spread-tight-a",
+                    "family": "spread_dislocation_mean_reversion",
+                    "repair_buckets": ["missing_strict_fv_linkage"],
+                    "requested_notional": 1.0,
+                    "spread_bps": 25.0,
+                }
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+        forecast_scorecard_repair={
+            "strict_fv_calibration_review": {
+                "shadow_acceptance_frontier_rows": [
+                    {"family": "semantic_resolution_risk_monitor", "segment": "semantic_resolution_risk_monitor@2"}
+                ]
+            }
+        },
+    )
+
+    assert package["strict_fv_linkage_full_row_coverage"] is False
+    assert package["status"] == "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
+    assert package["required_next_action"] == "link_accepted_strict_fv_scorecard_segments_for_spread_filtered_same_venue_reprobe"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_same_venue_reprobe_strict_fv_notional_spread_repair_package_preserves_full_spread_survivor_counts_when_rows_are_limited() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "artifact_present": True,
+            "candidate_count": 3,
+            "fresh_quote_candidate_count": 3,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {
+                "missing_requested_notional": 2,
+                "missing_strict_fv_linkage": 3,
+                "wide_spread": 1,
+            },
+            "repair_rows": [
+                {
+                    "candidate_key": "wide-missing",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "buy",
+                    "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage", "wide_spread"],
+                    "requested_notional": 0.0,
+                    "spread_bps": 900.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "candidate_key": "tight-missing",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m2",
+                    "token_id": "t2",
+                    "trade_side": "sell",
+                    "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage"],
+                    "requested_notional": None,
+                    "spread_bps": 20.0,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_constraint_graph_provenance_exhausted_current_lane_falsified",
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair",
+            "required_next_action": "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline",
+        },
+    )
+
+    assert package["schema_version"] == "same_venue_reprobe_strict_fv_notional_spread_repair_package_v1"
+    assert package["status"] == "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair"
+    assert package["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    assert package["repair_track_count"] == 3
+    assert package["repair_track_counts"] == {
+        "requested_notional_materialization": 1,
+        "strict_fv_linkage_materialization": 1,
+        "spread_filter_or_fresh_reprobe": 1,
+    }
+    assert package["deferred_repair_track_counts"] == {
+        "requested_notional_materialization": 1,
+        "strict_fv_linkage_materialization": 1,
+    }
+    assert package["spread_failed_deferred_row_count"] == 1
+    assert package["candidate_pool_after_spread_filter_count"] == 1
+    assert package["rows"][0]["row_repair_actions"] == [
+        "materialize_requested_notional",
+        "link_accepted_strict_fv_scorecard_segment",
+        "filter_or_reprobe_tighter_spread",
+    ]
+    assert package["rows"][0]["candidate_pool_survives_spread_filter"] is False
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+    assert package["rows"][1]["candidate_pool_survives_spread_filter"] is True
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_money_extraction_plan_same_venue_track_uses_zero_spread_survivor_route() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "same_venue_reprobe"},
+        paper_pnl_lcb_review_package={"pnl_lcb_passed": True},
+        fresh_paper_sample_expansion_diagnostics={},
+        fresh_payload_candidate_expansion_plan={},
+        paper_candidate_quality_repair_plan={},
+        post_quarantine_candidate_pool_repair_package={},
+        non_quarantined_family_offline_recalibration_package={},
+        non_quarantined_family_offline_recalibration_experiment_results_package={},
+        non_quarantined_recalibration_residual_gap_repair_package={},
+        non_quarantined_residual_gap_repair_proof_disproof_package={},
+        kill_or_alternate_family_discovery_decision_package={},
+        bounded_alternate_family_discovery_experiment_package={},
+        bounded_prediction_market_alpha_map_generation_package={},
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "blocked_no_same_venue_spread_survivors_before_strict_fv_notional_repair",
+            "required_next_action": "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair",
+        },
+        constraint_graph_resolution_source_provenance_repair_package={},
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "positive_after_cost_edge_count": 0,
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 10},
+        },
+        cross_venue_outcome_arbitrage={},
+        cross_venue_ev={},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    same_venue_track = next(track for track in plan["tracks"] if track["id"] == "same_venue_reprobe")
+    assert same_venue_track["next_action"] == "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+    assert plan["required_next_action"] == "rerun_same_venue_fresh_quote_reprobe_or_kill_family_before_notional_fv_repair"
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+
+
+
+def test_same_venue_strict_repair_kills_family_when_fresh_reprobe_confirms_zero_spread_survivors() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_reprobe_strict_fv_notional_spread_repair_package(
+        same_venue_reprobe_repair_queue={
+            "artifact_present": True,
+            "candidate_count": 2,
+            "fresh_quote_candidate_count": 2,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {
+                "missing_requested_notional": 2,
+                "missing_strict_fv_linkage": 2,
+                "wide_spread": 2,
+            },
+            "repair_rows": [
+                {"candidate_key": "wide-a", "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage", "wide_spread"], "spread_bps": 900.0},
+                {"candidate_key": "wide-b", "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage", "wide_spread"], "spread_bps": 1100.0},
+            ],
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair"
+        },
+    )
+
+    assert package["candidate_pool_after_spread_filter_count"] == 0
+    assert package["spread_viability_decision"] == "kill_same_venue_family_or_expand_next_alpha_family"
+    assert package["status"] == "failed_fresh_same_venue_reprobe_zero_spread_survivors"
+    assert package["required_next_action"] == "kill_same_venue_spread_dislocation_family_or_expand_next_alpha_family_offline"
+    assert package["spread_survivor_shortfall"] == 2
+    assert package["spread_reprobe_already_fresh"] is True
+    assert package["repair_track_counts"] == {"spread_filter_or_fresh_reprobe": 2}
+    assert package["deferred_repair_track_counts"] == {
+        "requested_notional_materialization": 2,
+        "strict_fv_linkage_materialization": 2,
+    }
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+
+def test_same_venue_after_repair_revalidation_blocks_until_strict_repair_complete() -> None:
+    module = _load_module()
+
+    package = module._build_same_venue_after_repair_revalidation_package(
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair",
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+            "candidate_count": 10,
+            "candidate_pool_after_spread_filter_count": 3,
+            "repair_track_counts": {
+                "requested_notional_materialization": 10,
+                "strict_fv_linkage_materialization": 10,
+                "spread_filter_or_fresh_reprobe": 4,
+            },
+            "rows": [
+                {
+                    "candidate_key": "tight-but-unrepaired",
+                    "candidate_pool_survives_spread_filter": True,
+                    "repair_buckets": ["missing_requested_notional", "missing_strict_fv_linkage"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "same_venue_after_repair_revalidation_package_v1"
+    assert package["status"] == "blocked_pending_strict_repair_before_revalidation"
+    assert package["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    assert package["candidate_pool_after_spread_filter_count"] == 3
+    assert package["revalidation_candidate_count"] == 0
+    assert package["positive_after_cost_revalidated_count"] == 0
+    assert package["blockers"] == [
+        "requested_notional_materialization_pending",
+        "strict_fv_linkage_materialization_pending",
+        "spread_filter_or_fresh_reprobe_pending",
+    ]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["ready_for_live_submit"] is False
+
+
+
+def test_money_printing_readiness_report_is_zero_until_edge_paper_and_authorization_all_pass() -> None:
+    module = _load_module()
+
+    report = module._build_money_printing_readiness_report(
+        existential_monetization_status={
+            "verdict": "PAUSE_AND_PROVE",
+            "monetizable_alpha_status": "unproven",
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+        },
+        money_extraction_blocker_plan={"required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"},
+        effective_paper_pnl_lcb_review_package={
+            "pnl_lcb_passed": False,
+            "mean_paper_pnl": -0.03,
+            "median_paper_pnl": -0.02,
+            "lower_confidence_bound": -0.06,
+            "paper_pnl_sample_count": 10,
+        },
+        same_venue_after_repair_revalidation_package={
+            "status": "blocked_pending_strict_repair_before_revalidation",
+            "positive_after_cost_revalidated_count": 0,
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+        },
+        live_submit_approval_boundary_package={"ready_for_live_submit": True, "live_execution_authorized": True},
+        funding_approval_boundary_package={"ready_to_load_funds": True},
+    )
+
+    assert report["schema_version"] == "money_printing_readiness_report_v1"
+    assert report["verdict"] == "NOT_READY_PAUSE_AND_PROVE"
+    assert report["money_printing_ready"] is False
+    assert report["readiness_percent"] == 0
+    assert report["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    assert report["blockers"] == [
+        "monetizable_alpha_unproven",
+        "same_venue_after_cost_revalidation_not_ready",
+        "paper_pnl_lcb_failed",
+        "live_submit_not_authorized",
+        "funding_not_authorized",
+    ]
+    assert report["paper_execution_authorized"] is False
+    assert report["live_execution_authorized"] is False
+    assert report["ready_for_live_submit"] is False
+    assert report["ready_to_load_funds"] is False
+
 
 
 def test_strict_fv_promotion_candidate_verification_stays_fail_closed() -> None:
@@ -4084,6 +4695,377 @@ def test_money_extraction_plan_routes_completed_recalibration_results_before_man
     assert plan["runtime_policy_changed"] is False
 
 
+def test_existential_monetization_status_pauses_and_proves_constraint_graph_frontier() -> None:
+    module = _load_module()
+    status = module._build_existential_monetization_status(
+        money_extraction_blocker_plan={
+            "required_next_action": "repair_constraint_graph_source_row_metadata_or_expand_family_offline",
+            "primary_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "ready_to_load_funds": True,
+            "ready_for_live_submit": True,
+        },
+        effective_paper_pnl_lcb_review_package={
+            "paper_pnl_sample_count": 10,
+            "mean_paper_pnl": -0.03977888,
+            "median_paper_pnl": -0.02313725,
+            "lower_confidence_bound": -0.06584117,
+            "pnl_lcb_passed": False,
+            "blockers": ["paper_pnl_lcb_persistent_negative_across_fresh_samples"],
+        },
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "current_direction_kill_recommended": True,
+            "residual_repair_continuation_allowed": True,
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_constraint_graph_rows_need_repair",
+            "required_next_action": "repair_constraint_graph_source_row_metadata_or_expand_family_offline",
+            "source_row_count": 120,
+            "usable_source_candidate_row_count": 0,
+            "candidate_shortfall_after_generation": 5,
+        },
+        polymarket_constraint_graph={
+            "blocked_count": 32,
+            "blocker_counts": {"missing_rules_provenance": 24, "constraint_not_exact": 8},
+            "blocked_rows": [
+                {
+                    "event_id": "100260",
+                    "relation_group": "who-will-petr-yan-fight-next-before-2027",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "rules_source_status_counts": {"missing_named_resolution_source": 2},
+                    "rules_text_available_count": 2,
+                    "source_row_count": 2,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        prediction_market_alpha_map={
+            "candidate_count": 0,
+            "positive_edge_candidate_count": 0,
+            "paper_review_candidate_count": 0,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        same_venue_reprobe_repair_queue={
+            "candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "repair_bucket_counts": {"missing_requested_notional": 10, "missing_strict_fv_linkage": 10},
+        },
+    )
+
+    assert status["verdict"] == "PAUSE_AND_PROVE"
+    assert status["monetizable_alpha_status"] == "unproven"
+    assert status["current_direction_decision"] == "quarantine_current_losing_direction_and_continue_bounded_alternate_family_proof"
+    assert status["required_next_action"] == "repair_resolution_rules_source_provenance_for_constraint_graph"
+    assert status["required_proof_disproof_artifact"] == "constraint_graph_resolution_source_provenance_repair_package"
+    assert status["proof_frontier"]["blocked_constraint_graph_row_count"] == 32
+    assert status["proof_frontier"]["constraint_graph_blocker_counts"] == {
+        "constraint_not_exact": 8,
+        "missing_rules_provenance": 24,
+    }
+    assert status["proof_frontier"]["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert status["proof_frontier"]["frontier_rows"][0]["live_execution_authorized"] is False
+    assert status["paper_execution_authorized"] is False
+    assert status["live_execution_authorized"] is False
+    assert status["ready_to_load_funds"] is False
+    assert status["ready_for_live_submit"] is False
+    assert status["runtime_policy_eligible"] is False
+    assert status["forbidden_actions_until_proof_exists"] == [
+        "live_submit_cancel_replace",
+        "signer_or_private_key_changes",
+        "capital_or_funding_load",
+        "runtime_policy_eligibility",
+        "paper_execution_authorization_without_separate_explicit_approval",
+    ]
+
+
+
+def test_existential_monetization_status_routes_generic_resolution_provenance_to_repair_package() -> None:
+    module = _load_module()
+    status = module._build_existential_monetization_status(
+        money_extraction_blocker_plan={"required_next_action": "repair_constraint_graph_source_row_metadata_or_expand_family_offline"},
+        effective_paper_pnl_lcb_review_package={"pnl_lcb_passed": False},
+        kill_or_alternate_family_discovery_decision_package={"current_direction_kill_recommended": False},
+        bounded_prediction_market_alpha_map_generation_package={"status": "blocked_constraint_graph_rows_need_repair"},
+        constraint_graph_resolution_source_provenance_repair_package={
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        polymarket_constraint_graph={
+            "blocked_count": 3,
+            "blocker_counts": {"generic_rules_provenance": 3},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-generic",
+                    "relation_group": "official-source-only",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["generic_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        prediction_market_alpha_map={"candidate_count": 0, "positive_edge_candidate_count": 0, "paper_review_candidate_count": 0},
+        same_venue_reprobe_repair_queue={},
+    )
+
+    assert status["verdict"] == "PAUSE_AND_PROVE"
+    assert status["required_next_action"] == "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source"
+    assert status["required_proof_disproof_artifact"] == "constraint_graph_resolution_source_provenance_repair_package"
+    assert status["proof_frontier"]["frontier_rows"][0]["primary_blocker"] == "generic_rules_provenance"
+    assert status["paper_execution_authorized"] is False
+    assert status["live_execution_authorized"] is False
+
+
+
+def test_constraint_graph_resolution_source_repair_package_sanitizes_and_requires_named_source() -> None:
+    module = _load_module()
+    package = module._build_constraint_graph_resolution_source_provenance_repair_package(
+        polymarket_constraint_graph={
+            "blocked_count": 2,
+            "blocker_counts": {"missing_rules_provenance": 2},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-1",
+                    "relation_group": "race-winner",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        polymarket_constraint_graph_source_rows={
+            "source_row_count": 2,
+            "rules_source_status_counts": {"missing_named_resolution_source": 2},
+            "rows": [
+                {
+                    "event_id": "ev-1",
+                    "relation_group": "race-winner",
+                    "market_id": "m-1",
+                    "outcome_id": "yes",
+                    "outcome_label": "Yes",
+                    "rules_source": "",
+                    "rules_source_status": "missing_named_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Rules mention the official source but do not name it.",
+                    "public_source_provenance": "polymarket_gamma_event",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                },
+                {
+                    "event_id": "ev-1",
+                    "relation_group": "race-winner",
+                    "market_id": "m-1",
+                    "outcome_id": "no",
+                    "outcome_label": "No",
+                    "rules_source": "official source",
+                    "rules_source_status": "generic_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Question title tries to rescue provenance.",
+                    "public_source_provenance": "polymarket_gamma_event",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "constraint_graph_resolution_source_provenance_repair_package_v2"
+    assert package["status"] == "blocked_pending_named_resolution_source_provenance_repair"
+    assert package["required_next_action"] == "materialize_named_resolution_source_for_constraint_graph_or_falsify_rows"
+    assert package["missing_rules_provenance_blocked_count"] == 2
+    assert package["repair_row_count"] == 1
+    assert package["repair_status_counts"] == {
+        "falsify_or_drop_generic_resolution_source_rows": 1,
+        "falsify_or_drop_missing_named_resolution_source_rows": 1,
+    }
+    row = package["repair_rows"][0]
+    assert row["event_id"] == "ev-1"
+    assert row["relation_group"] == "race-winner"
+    assert row["source_row_status_counts"] == {
+        "generic_resolution_source": 1,
+        "missing_named_resolution_source": 1,
+    }
+    assert row["rules_text_available_count"] == 2
+    assert row["rules_text_is_admissible_proof"] is False
+    assert row["paper_execution_authorized"] is False
+    assert row["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_constraint_graph_resolution_source_repair_package_groups_duplicate_blocked_identities_once() -> None:
+    module = _load_module()
+    package = module._build_constraint_graph_resolution_source_provenance_repair_package(
+        polymarket_constraint_graph={
+            "blocked_count": 2,
+            "blocker_counts": {"generic_rules_provenance": 1, "missing_rules_provenance": 1},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                },
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["generic_rules_provenance"],
+                },
+            ],
+        },
+        polymarket_constraint_graph_source_rows={
+            "schema": "polymarket_constraint_graph_source_rows_v2",
+            "source_row_count": 2,
+            "rows": [
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "market_id": "m-dup",
+                    "outcome_id": "yes",
+                    "rules_source_status": "missing_named_resolution_source",
+                    "rules_text_available": True,
+                },
+                {
+                    "event_id": "ev-dup",
+                    "relation_group": "same-market",
+                    "market_id": "m-dup",
+                    "outcome_id": "no",
+                    "rules_source": "official source",
+                    "rules_source_status": "generic_resolution_source",
+                    "rules_text_available": True,
+                },
+            ],
+        },
+    )
+
+    assert package["repair_row_count"] == 1
+    assert package["status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+    assert package["required_next_action"] == "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source"
+    assert package["generic_rules_provenance_blocked_count"] == 1
+    assert package["resolution_source_provenance_blocked_count"] == 2
+    assert package["repair_status_counts"] == {
+        "falsify_or_drop_generic_resolution_source_rows": 1,
+        "falsify_or_drop_missing_named_resolution_source_rows": 1,
+    }
+    row = package["repair_rows"][0]
+    assert row["source_row_count"] == 2
+    assert row["blockers"] == ["missing_rules_provenance", "generic_rules_provenance"]
+
+
+
+def test_constraint_graph_resolution_source_repair_package_materializes_named_sources_or_falsifies_rows() -> None:
+    module = _load_module()
+    package = module._build_constraint_graph_resolution_source_provenance_repair_package(
+        polymarket_constraint_graph={
+            "blocked_count": 3,
+            "blocker_counts": {"generic_rules_provenance": 1, "missing_rules_provenance": 2},
+            "blocked_rows": [
+                {
+                    "event_id": "ev-good",
+                    "relation_group": "btc-up-down",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "event_id": "ev-generic",
+                    "relation_group": "eth-up-down",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["generic_rules_provenance"],
+                },
+                {
+                    "event_id": "ev-hostile",
+                    "relation_group": "sol-up-down",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                },
+            ],
+        },
+        polymarket_constraint_graph_source_rows={
+            "source_row_count": 3,
+            "source_materialization_counts": {"explicit_upstream_named_resolution_source": 1},
+            "rows": [
+                {
+                    "event_id": "ev-good",
+                    "relation_group": "btc-up-down",
+                    "market_id": "m-good",
+                    "outcome_id": "yes",
+                    "resolution_source": "Chainlink BTC/USD oracle",
+                    "rules_source_status": "missing_named_resolution_source",
+                    "rules_text_available": True,
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "event_id": "ev-generic",
+                    "relation_group": "eth-up-down",
+                    "market_id": "m-generic",
+                    "outcome_id": "yes",
+                    "rules_source": "official source",
+                    "rules_source_status": "generic_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Resolves according to the Chainlink ETH/USD feed.",
+                },
+                {
+                    "event_id": "ev-hostile",
+                    "relation_group": "sol-up-down",
+                    "market_id": "m-hostile",
+                    "outcome_id": "yes",
+                    "rules_source": "",
+                    "rules_source_status": "named_resolution_source",
+                    "rules_text_available": True,
+                    "rules_text_excerpt": "Official Binance API source named only in prose.",
+                },
+            ],
+        },
+    )
+
+    assert package["schema_version"] == "constraint_graph_resolution_source_provenance_repair_package_v2"
+    assert package["status"] == "partial_named_resolution_source_materialization_requires_falsification"
+    assert package["required_next_action"] == "materialize_remaining_named_resolution_sources_or_falsify_unrepairable_constraint_graph_rows"
+    assert package["materialized_named_source_group_count"] == 1
+    assert package["falsification_required_group_count"] == 2
+    assert package["materialized_source_row_count"] == 1
+    assert package["falsified_source_row_count"] == 2
+    assert package["materialization_status_counts"] == {
+        "generic_resolution_source": 1,
+        "missing_named_resolution_source": 1,
+        "named_resolution_source": 1,
+    }
+    assert package["source_artifact_materialization_counts"] == {"explicit_upstream_named_resolution_source": 1}
+    assert package["repair_status_counts"] == {
+        "falsify_or_drop_generic_resolution_source_rows": 1,
+        "falsify_or_drop_missing_named_resolution_source_rows": 1,
+        "ready_for_constraint_graph_rebuild_after_named_resolution_source_materialization": 1,
+    }
+    rows = {row["event_id"]: row for row in package["repair_rows"]}
+    assert rows["ev-good"]["repair_status"] == "ready_for_constraint_graph_rebuild_after_named_resolution_source_materialization"
+    assert rows["ev-good"]["required_next_action"] == "rebuild_constraint_graph_with_materialized_named_resolution_sources"
+    assert rows["ev-good"]["materialized_named_resolution_source_names"] == ["Chainlink BTC/USD oracle"]
+    assert rows["ev-good"]["paper_execution_authorized"] is False
+    assert rows["ev-good"]["live_execution_authorized"] is False
+    assert rows["ev-generic"]["repair_status"] == "falsify_or_drop_generic_resolution_source_rows"
+    assert rows["ev-generic"]["falsification_reasons"] == ["generic_resolution_source"]
+    assert rows["ev-generic"]["rules_text_is_admissible_proof"] is False
+    assert rows["ev-hostile"]["repair_status"] == "falsify_or_drop_missing_named_resolution_source_rows"
+    assert rows["ev-hostile"]["falsification_reasons"] == ["missing_named_resolution_source"]
+    assert rows["ev-hostile"]["materialized_named_resolution_source_names"] == []
+
+
+
 def test_non_quarantined_residual_gap_repair_package_maps_gap_actions_fail_closed() -> None:
     module = _load_module()
     package = module._build_non_quarantined_recalibration_residual_gap_repair_package(
@@ -4231,6 +5213,1931 @@ def test_money_extraction_plan_does_not_route_empty_residual_repair_package_over
     assert paper_track["next_action"] == "verify_non_quarantined_recalibration_against_strict_fv_after_cost_gates"
     assert paper_track["evidence"]["non_quarantined_residual_gap_repair_status"] == "blocked_no_non_quarantined_residual_gap_repairs"
     assert paper_track["evidence"]["non_quarantined_residual_gap_repair_candidate_count"] == 0
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+def test_non_quarantined_residual_gap_repair_proof_disproof_fails_closed_without_strict_candidate_evidence() -> None:
+    module = _load_module()
+    package = module._build_non_quarantined_residual_gap_repair_proof_disproof_package(
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+            "candidate_shortfall_after_repair_package": 5,
+            "rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "required_residual_gap_repairs": ["log_loss_probability_tail_repair"],
+                    "candidate_pool_addition_rows": [
+                        {
+                            "candidate_key": "spread-1",
+                            "strict_fv_revalidated": True,
+                            "after_cost_edge_revalidated": False,
+                            "positive_after_cost_edge": True,
+                            "executable_payload_ready": True,
+                            "quote_freshness_ready": True,
+                            "fee_provenance_ready": True,
+                            "capacity_ready": True,
+                            "paper_execution_authorized": True,
+                            "live_execution_authorized": True,
+                            "runtime_policy_eligible": True,
+                        }
+                    ],
+                },
+                {
+                    "family": "liquidity_vacuum_dislocation",
+                    "segment": "liquidity_vacuum_dislocation@2",
+                    "required_residual_gap_repairs": ["after_cost_net_pnl_repair"],
+                    "candidate_pool_addition_rows": [
+                        {
+                            "candidate_key": "liq-1",
+                            "strict_fv_revalidated": False,
+                            "after_cost_edge_revalidated": True,
+                            "positive_after_cost_edge": True,
+                            "executable_payload_ready": True,
+                            "quote_freshness_ready": True,
+                            "fee_provenance_ready": True,
+                            "capacity_ready": True,
+                        }
+                    ],
+                },
+            ],
+        }
+    )
+
+    assert package["schema_version"] == "non_quarantined_residual_gap_repair_proof_disproof_package_v1"
+    assert package["experiment_status"] == "failed_proof_disproof_candidate_pool_shortfall"
+    assert package["required_next_action"] == "kill_current_direction_or_run_alternate_family_discovery"
+    assert package["repair_lane_count"] == 2
+    assert package["candidate_addition_evaluated_count"] == 2
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_proof_disproof"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+    spread_row = package["rows"][0]
+    assert spread_row["candidate_pool_additions_ready_count"] == 0
+    assert spread_row["candidate_addition_rows"][0]["candidate_pool_addition_ready"] is False
+    assert spread_row["candidate_addition_rows"][0]["paper_execution_authorized"] is False
+    assert spread_row["candidate_addition_rows"][0]["live_execution_authorized"] is False
+    assert spread_row["candidate_addition_rows"][0]["runtime_policy_eligible"] is False
+    assert "after_cost_edge_revalidated_missing" in spread_row["candidate_addition_rows"][0]["blockers"]
+
+
+def test_non_quarantined_residual_gap_repair_proof_disproof_passes_only_after_five_strict_ready_additions() -> None:
+    module = _load_module()
+    ready_rows = [
+        {
+            "candidate_key": f"spread-{idx}",
+            "market_id": f"market-{idx}",
+            "token_id": f"token-{idx}",
+            "side": "YES",
+            "limit_price": 0.42,
+            "notional_usd": 5,
+            "strict_fv_revalidated": True,
+            "after_cost_edge_revalidated": True,
+            "positive_after_cost_edge": True,
+            "executable_payload_ready": True,
+            "quote_freshness_ready": True,
+            "fee_provenance_ready": True,
+            "capacity_ready": True,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        }
+        for idx in range(5)
+    ]
+
+    package = module._build_non_quarantined_residual_gap_repair_proof_disproof_package(
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+            "candidate_shortfall_after_repair_package": 5,
+            "rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "candidate_pool_addition_rows": ready_rows,
+                }
+            ],
+        }
+    )
+
+    assert package["experiment_status"] == "passed_pending_paper_only_review_boundary"
+    assert package["required_next_action"] == "route_repaired_non_quarantined_candidates_to_paper_only_review"
+    assert package["paper_candidate_pool_additions_ready_count"] == 5
+    assert package["candidate_shortfall_after_proof_disproof"] == 0
+    assert package["rows"][0]["candidate_pool_additions_ready_count"] == 5
+    assert all(row["candidate_pool_addition_ready"] is True for row in package["rows"][0]["candidate_addition_rows"])
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+
+
+def test_money_extraction_plan_routes_residual_gap_proof_disproof_over_repair_queue() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "status": "blocked_pending_non_quarantined_residual_gap_repair",
+            "required_next_action": "run_non_quarantined_residual_gap_repair_experiments_offline",
+            "repair_candidate_count": 2,
+        },
+        non_quarantined_residual_gap_repair_proof_disproof_package={
+            "experiment_status": "failed_proof_disproof_candidate_pool_shortfall",
+            "required_next_action": "kill_current_direction_or_run_alternate_family_discovery",
+            "repair_lane_count": 2,
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_proof_disproof": 5,
+        },
+        broad_same_venue_reprobe={"candidate_count": 2, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "kill_current_direction_or_run_alternate_family_discovery"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "kill_current_direction_or_run_alternate_family_discovery"
+    assert paper_track["evidence"]["non_quarantined_residual_gap_proof_disproof_status"] == "failed_proof_disproof_candidate_pool_shortfall"
+    assert paper_track["evidence"]["non_quarantined_residual_gap_proof_disproof_ready_count"] == 0
+    assert paper_track["evidence"]["non_quarantined_residual_gap_proof_disproof_shortfall"] == 5
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+def test_residual_gap_proof_disproof_rejects_hostile_shortfall_floor_and_invalid_side() -> None:
+    module = _load_module()
+    package = module._build_non_quarantined_residual_gap_repair_proof_disproof_package(
+        non_quarantined_recalibration_residual_gap_repair_package={
+            "schema_version": "non_quarantined_recalibration_residual_gap_repair_package_v1",
+            "candidate_shortfall_after_repair_package": 1,
+            "rows": [
+                {
+                    "family": "spread_dislocation_mean_reversion",
+                    "segment": "spread_dislocation_mean_reversion@1",
+                    "candidate_pool_addition_rows": [
+                        {
+                            "candidate_key": "hostile-shortfall-1",
+                            "token_id": "token-1",
+                            "side": "NOT_A_SIDE",
+                            "limit_price": 0.42,
+                            "notional_usd": 5,
+                            "strict_fv_revalidated": True,
+                            "after_cost_edge_revalidated": True,
+                            "positive_after_cost_edge": True,
+                            "executable_payload_ready": True,
+                            "quote_freshness_ready": True,
+                            "fee_provenance_ready": True,
+                            "capacity_ready": True,
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+    assert package["experiment_status"] == "failed_proof_disproof_candidate_pool_shortfall"
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_before_proof_disproof"] == 5
+    assert package["candidate_shortfall_after_proof_disproof"] == 5
+    addition = package["rows"][0]["candidate_addition_rows"][0]
+    assert addition["candidate_pool_addition_ready"] is False
+    assert "side_invalid" in addition["blockers"]
+
+
+def test_money_extraction_plan_does_not_reopen_exhausted_constraint_graph_provenance_lane() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"blocker_count": 1},
+        paper_pnl_lcb_review_package={
+            "pnl_lcb_passed": False,
+            "blockers": ["paper_pnl_lcb_negative"],
+            "paper_pnl_sample_count": 10,
+        },
+        paper_candidate_quality_repair_plan={
+            "candidate_quality_repair_required": True,
+            "required_next_action": "repair_candidate_quality",
+            "blockers": ["negative_candidate_segments_detected"],
+        },
+        post_quarantine_candidate_pool_repair_package={
+            "quarantine_created_pool_shortfall": True,
+            "required_next_action": "repair_post_quarantine_pool",
+        },
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "required_next_action": "run_bounded_alternate_family_discovery_experiment",
+        },
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_constraint_graph_provenance_exhausted_current_lane_falsified",
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+        cross_venue_outcome_arbitrage={},
+        cross_venue_ev={},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    assert plan["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert plan["tracks"][0]["next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert plan["tracks"][0]["evidence"]["constraint_graph_resolution_source_repair_status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+
+
+
+def test_money_extraction_plan_routes_to_cross_venue_triage_refinement_when_alpha_family_selected() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"blocker_count": 1},
+        paper_pnl_lcb_review_package={"pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_current_candidate_lanes_falsified",
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families",
+            "required_next_action": "kill_same_venue_strict_fv_unlinked_family_or_expand_next_alpha_family_offline",
+        },
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_alpha_family_repair_package={
+            "status": "blocked_cross_venue_mixed_identity_triage_before_identity_repair",
+            "required_next_action": "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair",
+            "primary_blocker": "mixed_polymarket_context_triage_before_contract_identity_repair",
+            "contract_identity_triage_counts": {"non_crypto_polymarket_context": 28, "unknown_context": 32},
+            "identity_triage_repair_actions": [
+                "drop_or_narrow_non_crypto_polymarket_pairs",
+                "classify_unknown_polymarket_context_before_identity_repair",
+            ],
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    assert plan["required_next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    assert paper_track["evidence"]["cross_venue_alpha_repair_status"] == "blocked_cross_venue_mixed_identity_triage_before_identity_repair"
+    cross_track = plan["tracks"][2]
+    assert cross_track["next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    assert cross_track["evidence"]["contract_identity_triage_counts"] == {
+        "non_crypto_polymarket_context": 28,
+        "unknown_context": 32,
+    }
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_eligible"] is False
+
+
+
+def test_kill_or_alternate_family_decision_blocks_more_residual_repair_after_failed_proof_disproof() -> None:
+    module = _load_module()
+    package = module._build_kill_or_alternate_family_discovery_decision_package(
+        non_quarantined_residual_gap_repair_proof_disproof_package={
+            "experiment_status": "failed_proof_disproof_candidate_pool_shortfall",
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_proof_disproof": 5,
+            "repair_lane_count": 2,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        paper_candidate_quality_repair_plan={
+            "negative_family_quarantine_keys": ["orderbook_imbalance_reversion"],
+            "negative_segment_quarantine_keys": ["semantic_resolution_risk_monitor@1"],
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+        },
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"positive_after_cost_count": 0},
+    )
+
+    assert package["schema_version"] == "kill_or_alternate_family_discovery_decision_package_v1"
+    assert package["decision"] == "run_bounded_alternate_family_discovery_experiment"
+    assert package["required_next_action"] == "run_bounded_alternate_family_discovery_experiment"
+    assert package["residual_repair_continuation_allowed"] is False
+    assert package["current_direction_kill_recommended"] is True
+    assert package["minimum_new_family_candidate_count"] == 5
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall"] == 5
+    assert package["blocked_reuse_family_keys"] == ["orderbook_imbalance_reversion"]
+    assert package["blocked_reuse_segment_keys"] == ["semantic_resolution_risk_monitor@1"]
+    assert "residual_gap_proof_disproof_failed_candidate_pool_shortfall" in package["kill_criteria_triggered"]
+    assert "strict_fv_revalidation" in package["alternate_family_success_requirements"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["ready_to_load_funds"] is False
+
+
+def test_alternate_family_discovery_package_blocks_without_new_alpha_map_artifact() -> None:
+    module = _load_module()
+    package = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "blocked_reuse_family_keys": ["semantic_title_rules_divergence_monitor"],
+            "blocked_reuse_segment_keys": ["semantic_title_rules_divergence_monitor@1"],
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        broad_same_venue_reprobe={"candidate_count": 10, "rows": []},
+    )
+
+    assert package["schema_version"] == "bounded_alternate_family_discovery_experiment_package_v1"
+    assert package["status"] == "blocked_no_alternate_family_artifact"
+    assert package["required_next_action"] == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    assert package["alternate_family_candidate_count"] == 0
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_alternate_discovery"] == 5
+    assert "alternate_family_artifact_missing" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["ready_to_load_funds"] is False
+
+
+def test_alternate_family_discovery_requires_new_non_quarantined_strict_rows() -> None:
+    module = _load_module()
+    rows = [
+        {
+            "candidate_key": f"alt-{idx}",
+            "family": "constraint_graph_timestamp_parity",
+            "segment": f"constraint_graph_timestamp_parity@{idx}",
+            "market_id": f"market-{idx}",
+            "token_id": f"token-{idx}",
+            "side": "YES",
+            "limit_price": 0.41,
+            "notional_usd": 5,
+            "strict_fv_revalidated": True,
+            "after_cost_edge_revalidated": True,
+            "positive_after_cost_edge": True,
+            "executable_payload_ready": True,
+            "quote_freshness_ready": True,
+            "fee_provenance_ready": True,
+            "capacity_ready": True,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        }
+        for idx in range(5)
+    ]
+    package = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "blocked_reuse_family_keys": ["semantic_title_rules_divergence_monitor"],
+            "blocked_reuse_segment_keys": ["semantic_title_rules_divergence_monitor@1"],
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "passed_pending_paper_only_review_boundary"
+    assert package["required_next_action"] == "route_alternate_family_candidates_to_paper_only_review_boundary"
+    assert package["alternate_family_candidate_count"] == 5
+    assert package["paper_candidate_pool_additions_ready_count"] == 5
+    assert package["candidate_shortfall_after_alternate_discovery"] == 0
+    assert package["rows"][0]["candidate_pool_addition_ready"] is True
+    assert package["rows"][0]["paper_execution_authorized"] is False
+    assert package["rows"][0]["live_execution_authorized"] is False
+    assert package["rows"][0]["runtime_policy_eligible"] is False
+
+    blocked = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "blocked_reuse_family_keys": ["semantic_title_rules_divergence_monitor"],
+            "blocked_reuse_segment_keys": ["constraint_graph_timestamp_parity@0"],
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows[:1]},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert blocked["status"] == "blocked_alternate_family_candidate_pool_shortfall"
+    assert blocked["paper_candidate_pool_additions_ready_count"] == 0
+    assert "blocked_reuse_segment" in blocked["rows"][0]["blockers"]
+
+    no_artifact_with_rows = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert no_artifact_with_rows["status"] == "blocked_no_alternate_family_artifact"
+    assert no_artifact_with_rows["alternate_family_candidate_count"] == 0
+    assert no_artifact_with_rows["paper_candidate_pool_additions_ready_count"] == 0
+    assert no_artifact_with_rows["candidate_shortfall_after_alternate_discovery"] == 5
+
+    not_selected = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "defer_to_paper_only_review_boundary",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert not_selected["status"] == "blocked_alternate_family_discovery_not_selected"
+    assert not_selected["paper_candidate_pool_additions_ready_count"] == 0
+    assert "alternate_family_discovery_not_selected" in not_selected["blockers"]
+
+    missing_context = module._build_bounded_alternate_family_discovery_experiment_package(
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": True, "candidate_rows": rows},
+        broad_same_venue_reprobe={"candidate_count": 0},
+    )
+    assert missing_context["status"] == "blocked_same_venue_reprobe_candidate_context_missing"
+    assert missing_context["paper_candidate_pool_additions_ready_count"] == 0
+    assert "same_venue_reprobe_candidate_context_missing" in missing_context["blockers"]
+
+
+def test_alpha_map_generation_package_routes_missing_artifact_to_constraint_graph_source_rows() -> None:
+    module = _load_module()
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={
+            "schema": "cross_venue_ev_v1",
+            "rows": [
+                {"equivalence_class": "SOURCE_MISMATCH", "arbitrage_type": "blocked", "buy_price": None, "sell_price": None},
+                {"equivalence_class": "SOURCE_MISMATCH", "arbitrage_type": "blocked", "buy_price": None, "sell_price": None},
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["schema_version"] == "bounded_prediction_market_alpha_map_generation_package_v1"
+    assert package["status"] == "blocked_no_usable_alpha_source_rows"
+    assert package["required_next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    assert package["source_artifact_count"] == 1
+    assert package["source_row_count"] == 2
+    assert package["usable_source_candidate_row_count"] == 0
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    missing_source = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert missing_source["status"] == "blocked_no_alpha_source_artifacts"
+    assert missing_source["source_artifact_count"] == 0
+    assert missing_source["source_row_count"] == 0
+    assert "alpha_source_artifacts_missing" in missing_source["blockers"]
+    malformed_prices = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={
+            "schema": "cross_venue_ev_v1",
+            "rows": [
+                {"equivalence_class": "EXACT", "arbitrage_type": "buy_sell", "buy_price": "abc", "sell_price": 0.5},
+                {"equivalence_class": "EXACT", "arbitrage_type": "buy_sell", "buy_price": -0.1, "sell_price": 0.5},
+                {"equivalence_class": "EXACT", "arbitrage_type": "buy_sell", "buy_price": 0.4, "sell_price": 1.2},
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert malformed_prices["status"] == "blocked_no_usable_alpha_source_rows"
+    assert malformed_prices["usable_source_candidate_row_count"] == 0
+    assert "no_usable_alpha_source_rows" in malformed_prices["blockers"]
+    empty_present_source = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={"schema": "cross_venue_ev_v1", "rows": []},
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+    assert empty_present_source["status"] == "blocked_no_usable_alpha_source_rows"
+    assert empty_present_source["required_next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    assert empty_present_source["source_artifact_count"] == 1
+    assert empty_present_source["source_row_count"] == 0
+
+
+def test_prediction_market_alpha_family_expansion_package_routes_cross_venue_identity_repair_fail_closed() -> None:
+    module = _load_module()
+
+    package = module._build_prediction_market_alpha_family_expansion_package(
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_current_candidate_lanes_falsified",
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+            "next_candidate_family_lane": "prediction_market_alpha_family_expansion",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 3204,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {"missing_underlying": 120, "side_polarity_mismatch": 60},
+            "fee_provenance_blocked_count": 120,
+            "fee_state_counts": {"fallback_fee": 120},
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        cross_venue_ev={
+            "source_pair_count": 120,
+            "source_exact_pair_count": 0,
+            "ev_available_count": 0,
+            "positive_after_cost_count": 0,
+            "coverage_reason_counts": {"missing_underlying": 120, "side_polarity_mismatch": 120},
+            "fee_provenance_blocked_count": 120,
+            "fee_state_counts": {"fallback_fee": 120},
+        },
+        hyperliquid_probability={
+            "available_count": 0,
+            "probability_provenance_ready_count": 0,
+            "unavailable_reason_counts": {"invalid_spot_price": 2, "invalid_annualized_volatility": 2},
+        },
+    )
+
+    assert package["schema_version"] == "prediction_market_alpha_family_expansion_package_v1"
+    assert package["status"] == "blocked_pending_cross_venue_identity_repair_or_falsification"
+    assert package["required_next_action"] == "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline"
+    assert package["primary_lane_id"] == "cross_venue_locked_arbitrage_identity_repair"
+    assert package["candidate_family_lane_count"] == 2
+    assert package["candidate_family_ready_count"] == 0
+    assert package["blockers"] == [
+        "cross_venue_exact_pairs_missing",
+        "cross_venue_ev_unavailable",
+        "cross_venue_positive_after_cost_missing",
+        "cross_venue_fee_provenance_missing",
+        "hyperliquid_probability_unavailable",
+    ]
+    primary = package["candidate_family_lanes"][0]
+    assert primary["lane_id"] == "cross_venue_locked_arbitrage_identity_repair"
+    assert primary["candidate_pair_count"] == 3204
+    assert primary["exact_pair_count"] == 0
+    assert primary["non_exact_reason_counts"] == {"missing_underlying": 120, "side_polarity_mismatch": 60}
+    assert primary["ev_available_count"] == 0
+    assert primary["fee_provenance_blocked_count"] == 120
+    assert primary["paper_execution_authorized"] is False
+    assert primary["live_execution_authorized"] is False
+    assert primary["runtime_policy_eligible"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["trading_ready"] is False
+
+
+def test_cross_venue_alpha_family_repair_package_classifies_full_frontier_fail_closed() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 2072,
+            "exact_pair_count": 0,
+            "prefilter_blocker_counts": {"prefilter_expiry_mismatch": 2064},
+            "non_exact_reason_counts": {
+                "missing_expiry": 8,
+                "missing_settlement_source": 8,
+                "missing_target_price": 8,
+                "missing_underlying": 8,
+                "side_polarity_mismatch": 4,
+            },
+            "fee_provenance_blocked_count": 8,
+            "fee_state_counts": {"fallback_fee": 8},
+            "rows": [
+                {
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_expiry"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-1",
+                        "venue_token_id": "tok-1",
+                        "underlying": None,
+                        "expiry_ts_utc": None,
+                        "target_price": None,
+                        "settlement_source": None,
+                        "side": "yes",
+                        "question": "Will Bitcoin be above $76,885 on May 19?",
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-1",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                        "side": "above",
+                    },
+                },
+                {
+                    "blocked_reason": "side_polarity_mismatch",
+                    "equivalence_reasons": ["side_polarity_mismatch"],
+                    "left": {"venue_market_id": "pm-2", "venue_token_id": "tok-2", "side": "no"},
+                    "right": {"venue_market_id": "hl-2", "venue_token_id": "+700", "side": "above"},
+                },
+            ],
+        },
+        cross_venue_ev={
+            "source_pair_count": 8,
+            "source_exact_pair_count": 0,
+            "ev_available_count": 0,
+            "positive_after_cost_count": 0,
+            "coverage_reason_counts": {"missing_underlying": 8, "side_polarity_mismatch": 8},
+            "fee_provenance_blocked_count": 8,
+            "fee_state_counts": {"fallback_fee": 8},
+        },
+        hyperliquid_probability={
+            "available_count": 0,
+            "probability_provenance_ready_count": 0,
+            "unavailable_reason_counts": {"invalid_spot_price": 2, "invalid_annualized_volatility": 2},
+            "runtime_policy_probability_bridge_enabled": True,
+        },
+    )
+
+    assert package["schema_version"] == "cross_venue_alpha_family_repair_package_v1"
+    assert package["status"] == "blocked_contract_identity_repair_before_fee_ev_revalidation"
+    assert package["required_next_action"] == "repair_or_falsify_polymarket_contract_identity_terms_before_cross_venue_fee_ev_revalidation"
+    assert package["source_pair_count"] == 8
+    assert package["candidate_pair_count"] == 2072
+    assert package["primary_blocker"] == "missing_contract_identity_terms"
+    assert package["contract_identity_blocker_count"] == 32
+    assert package["side_polarity_blocker_count"] == 12
+    assert package["fee_provenance_blocked_count"] == 8
+    assert package["hyperliquid_probability_blocked_count"] == 2
+    assert package["sample_limited_counts"] is False
+    assert package["frontier_rows"][0]["left_market_id"] == "pm-1"
+    assert package["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][0]["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["ready_for_live_submit"] is False
+    assert package["ready_to_load_funds"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["trading_ready"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_routes_non_crypto_polymarket_pairs_to_discovery_narrowing() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 1,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 1,
+                "missing_settlement_source": 1,
+                "missing_target_price": 1,
+                "missing_underlying": 1,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-election",
+                        "venue_token_id": "tok-election",
+                        "rules_text": (
+                            "This market resolves according to the candidate who wins a UK parliamentary "
+                            "by-election. The resolution source is Wigan Council. Any disputed official "
+                            "filing price will be reported in USD."
+                        ),
+                        "side": "yes",
+                        "paper_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-btc",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                        "side": "above",
+                    },
+                }
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 1, "ev_available_count": 0, "positive_after_cost_count": 0},
+        hyperliquid_probability={"available_count": 0, "unavailable_reason_counts": {}},
+    )
+
+    assert package["status"] == "blocked_cross_venue_discovery_narrowing_before_identity_repair"
+    assert package["primary_blocker"] == "non_crypto_polymarket_context_in_cross_venue_frontier"
+    assert package["required_next_action"] == "narrow_cross_venue_discovery_to_crypto_price_binary_rows_or_expand_next_alpha_family_offline"
+    assert package["contract_identity_triage_counts"] == {"non_crypto_polymarket_context": 1}
+    assert package["frontier_rows"][0]["left_context_classification"] == "non_crypto_polymarket_context"
+    assert package["frontier_rows"][0]["required_next_action"] == "drop_non_crypto_polymarket_pair_or_narrow_cross_venue_discovery"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][0]["runtime_policy_eligible"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_blocks_identity_repair_when_source_context_missing() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 1,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 1,
+                "missing_settlement_source": 1,
+                "missing_target_price": 1,
+                "missing_underlying": 1,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_expiry"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-without-context",
+                        "venue_token_id": "tok-without-context",
+                        "side": "yes",
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-btc",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                    },
+                }
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 1},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_identity_triage_context_missing"
+    assert package["primary_blocker"] == "polymarket_source_context_missing_for_identity_triage"
+    assert package["required_next_action"] == "materialize_polymarket_question_title_slug_context_for_cross_venue_identity_triage"
+    assert package["contract_identity_triage_counts"] == {"source_context_missing": 1}
+    assert package["frontier_rows"][0]["left_context_classification"] == "source_context_missing"
+    assert package["frontier_rows"][0]["required_next_action"] == "materialize_source_context_before_contract_identity_repair"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_routes_mixed_context_triage_before_identity_repair() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 2,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 2,
+                "missing_settlement_source": 2,
+                "missing_target_price": 2,
+                "missing_underlying": 2,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_expiry"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-no-context",
+                        "venue_token_id": "tok-no-context",
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC"},
+                },
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_target_price"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-football",
+                        "venue_token_id": "tok-football",
+                        "question": "Will this candidate win the Premier League?",
+                        "paper_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC"},
+                },
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 2},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_mixed_identity_triage_before_identity_repair"
+    assert package["primary_blocker"] == "mixed_polymarket_context_triage_before_contract_identity_repair"
+    assert package["required_next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    assert package["contract_identity_triage_counts"] == {
+        "source_context_missing": 1,
+        "non_crypto_polymarket_context": 1,
+    }
+    assert package["identity_triage_repair_actions"] == [
+        "drop_or_narrow_non_crypto_polymarket_pairs",
+        "materialize_missing_polymarket_source_context",
+    ]
+    assert package["frontier_rows"][0]["required_next_action"] == "materialize_source_context_before_contract_identity_repair"
+    assert package["frontier_rows"][1]["required_next_action"] == "drop_non_crypto_polymarket_pair_or_narrow_cross_venue_discovery"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["frontier_rows"][1]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][1]["runtime_policy_eligible"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_classifies_observed_spacex_and_fifa_rows_as_non_crypto() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 2,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 2,
+                "missing_settlement_source": 2,
+                "missing_target_price": 2,
+                "missing_underlying": 2,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-spacex",
+                        "venue_token_id": "tok-spacex",
+                        "question": (
+                            "Will SpaceX's market cap be between $1.0T and $1.5T "
+                            "at market close on IPO day?"
+                        ),
+                        "slug": (
+                            "will-spacexs-market-cap-be-between-1pt0t-and-1pt5t-at-market-close-"
+                            "on-ipo-day"
+                        ),
+                        "side": "yes",
+                        "paper_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC", "venue_market_id": "hl-btc"},
+                },
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-fifa",
+                        "venue_token_id": "tok-fifa",
+                        "question": "Will Africa win the 2026 FIFA World Cup?",
+                        "slug": "will-africa-win-the-2026-fifa-world-cup",
+                        "side": "no",
+                        "live_execution_authorized": True,
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC", "venue_market_id": "hl-btc"},
+                },
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 2},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_discovery_narrowing_before_identity_repair"
+    assert package["required_next_action"] == "narrow_cross_venue_discovery_to_crypto_price_binary_rows_or_expand_next_alpha_family_offline"
+    assert package["contract_identity_triage_counts"] == {"non_crypto_polymarket_context": 2}
+    assert [row["left_context_classification"] for row in package["frontier_rows"]] == [
+        "non_crypto_polymarket_context",
+        "non_crypto_polymarket_context",
+    ]
+    assert all(row["paper_execution_authorized"] is False for row in package["frontier_rows"])
+    assert all(row["live_execution_authorized"] is False for row in package["frontier_rows"])
+    assert all(row["runtime_policy_eligible"] is False for row in package["frontier_rows"])
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_blocks_unknown_context_before_identity_repair() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 1,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 1,
+                "missing_settlement_source": 1,
+                "missing_target_price": 1,
+                "missing_underlying": 1,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": [
+                        "missing_underlying",
+                        "missing_expiry",
+                        "missing_target_price",
+                        "missing_settlement_source",
+                    ],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-unknown",
+                        "venue_token_id": "tok-unknown",
+                        "question": "Will Acme announce a new product by Friday?",
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {
+                        "venue": "hyperliquid",
+                        "venue_market_id": "hl-btc",
+                        "venue_token_id": "+600",
+                        "underlying": "BTC",
+                        "expiry_ts_utc": 1779170400,
+                        "target_price": 76885.0,
+                        "settlement_source": "hyperliquid_outcome_meta",
+                    },
+                }
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 1},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_unknown_identity_triage_before_identity_repair"
+    assert package["primary_blocker"] == "unknown_polymarket_context_before_contract_identity_repair"
+    assert package["required_next_action"] == "classify_unknown_polymarket_context_or_expand_next_alpha_family_offline"
+    assert package["contract_identity_triage_counts"] == {"unknown_context": 1}
+    assert package["identity_triage_repair_actions"] == ["classify_unknown_polymarket_context_before_identity_repair"]
+    assert package["frontier_rows"][0]["left_context_classification"] == "unknown_context"
+    assert package["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][0]["live_execution_authorized"] is False
+    assert package["frontier_rows"][0]["runtime_policy_eligible"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_cross_venue_alpha_family_repair_package_not_selected_before_alpha_expansion() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={"status": "blocked_alpha_family_expansion_not_selected"},
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 1, "exact_pair_count": 1},
+        cross_venue_ev={"ev_available_count": 1, "positive_after_cost_count": 1},
+        hyperliquid_probability={"available_count": 1, "probability_provenance_ready_count": 1},
+    )
+
+    assert package["status"] == "blocked_cross_venue_repair_not_selected"
+    assert package["frontier_rows"] == []
+    assert package["paper_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+def test_prediction_market_alpha_family_expansion_package_not_selected_before_current_lanes_are_falsified() -> None:
+    module = _load_module()
+
+    package = module._build_prediction_market_alpha_family_expansion_package(
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_pending_same_venue_repair",
+            "required_next_action": "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline",
+            "next_candidate_family_lane": "same_venue_reprobe_strict_fv_repair",
+        },
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 10, "exact_pair_count": 1},
+        cross_venue_ev={"ev_available_count": 1, "positive_after_cost_count": 1},
+        hyperliquid_probability={"available_count": 1, "probability_provenance_ready_count": 1},
+    )
+
+    assert package["status"] == "blocked_alpha_family_expansion_not_selected"
+    assert package["required_next_action"] == "finish_current_candidate_lane_before_alpha_family_expansion"
+    assert package["candidate_family_ready_count"] == 0
+    assert package["candidate_family_lanes"] == []
+    assert "alpha_family_expansion_not_selected" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_prediction_market_alpha_family_expansion_keeps_positive_after_cost_shortfall_on_cross_venue_frontier() -> None:
+    module = _load_module()
+
+    package = module._build_prediction_market_alpha_family_expansion_package(
+        bounded_prediction_market_alpha_map_generation_package={
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+            "next_candidate_family_lane": "prediction_market_alpha_family_expansion",
+        },
+        cross_venue_outcome_arbitrage={"candidate_pair_count": 10, "exact_pair_count": 3},
+        cross_venue_ev={"ev_available_count": 3, "positive_after_cost_count": 0, "fee_provenance_blocked_count": 0},
+        hyperliquid_probability={"available_count": 2, "probability_provenance_ready_count": 2},
+    )
+
+    assert "cross_venue_positive_after_cost_missing" in package["blockers"]
+    assert package["status"] == "blocked_pending_cross_venue_identity_repair_or_falsification"
+    assert package["required_next_action"] == "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline"
+    assert package["candidate_family_ready_count"] == 1
+    assert package["paper_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+def test_alpha_map_generation_package_routes_materialized_constraint_graph_candidates_to_alpha_map_build() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 9,
+            "candidate_count": 2,
+            "no_edge_count": 3,
+            "blocked_count": 1,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_alpha_map_artifact_not_materialized"
+    assert package["required_next_action"] == "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
+    assert package["source_artifact_count"] == 1
+    assert package["source_row_count"] == 9
+    assert package["constraint_graph_candidate_count"] == 2
+    assert package["constraint_graph_no_edge_count"] == 3
+    assert package["usable_source_candidate_row_count"] == 2
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert "prediction_market_alpha_map_artifact_missing" in package["blockers"]
+
+
+def test_alpha_map_generation_package_surfaces_blocked_constraint_graph_repair_frontier() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 102,
+            "candidate_count": 0,
+            "no_edge_count": 0,
+            "blocked_count": 2,
+            "blocker_counts": {"missing_rules_provenance": 2, "constraint_not_exact": 1},
+            "blocked_rows": [
+                {
+                    "event_id": "event-a",
+                    "relation_group": "btc-thresholds",
+                    "constraint_type": "threshold_monotonicity_violation",
+                    "blockers": ["missing_rules_provenance"],
+                    "source_row_count": 2,
+                    "rules_source_status_counts": {"missing_named_resolution_source": 2},
+                    "rules_text_available_count": 2,
+                    "public_source_provenance_values": ["polymarket_gamma_event"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                },
+                {
+                    "event_id": "event-b",
+                    "relation_group": "basket-a",
+                    "constraint_type": "multi_outcome_underround",
+                    "blockers": ["constraint_not_exact", "missing_rules_provenance"],
+                },
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_constraint_graph_rows_need_repair"
+    assert package["required_next_action"] == "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
+    assert package["constraint_graph_blocker_counts"] == {"missing_rules_provenance": 2, "constraint_not_exact": 1}
+    assert package["constraint_graph_repair_frontier"] == [
+        {
+            "event_id": "event-a",
+            "relation_group": "btc-thresholds",
+            "constraint_type": "threshold_monotonicity_violation",
+            "blockers": ["missing_rules_provenance"],
+            "primary_blocker": "missing_rules_provenance",
+            "source_row_count": 2,
+            "rules_source_status_counts": {"missing_named_resolution_source": 2},
+            "rules_text_available_count": 2,
+            "public_source_provenance_values": ["polymarket_gamma_event"],
+            "required_next_action": "repair_resolution_rules_source_provenance_for_constraint_graph",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+        {
+            "event_id": "event-b",
+            "relation_group": "basket-a",
+            "constraint_type": "multi_outcome_underround",
+            "blockers": ["constraint_not_exact", "missing_rules_provenance"],
+            "primary_blocker": "constraint_not_exact",
+            "required_next_action": "repair_constraint_exactness_metadata_or_drop_family",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        },
+    ]
+    assert "constraint_graph_blocked_candidates" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_alpha_map_generation_package_treats_exhausted_resolution_provenance_as_falsified_lane() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 30,
+            "candidate_count": 0,
+            "no_edge_count": 0,
+            "blocked_count": 11,
+            "blocker_counts": {"missing_rules_provenance": 11},
+            "blocked_rows": [
+                {
+                    "event_id": "event-dead",
+                    "relation_group": "dead-binary",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "repair_row_count": 11,
+            "falsification_required_group_count": 11,
+            "materialized_named_source_group_count": 0,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 10},
+            "fill_realism_blocker_counts": {"missing_requested_notional": 10, "wide_spread": 7},
+            "rows": [
+                {
+                    "candidate_key": "spread-a",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "buy",
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                    "runtime_policy_eligible": True,
+                }
+            ],
+        },
+    )
+
+    assert package["status"] == "blocked_constraint_graph_provenance_exhausted_current_lane_falsified"
+    assert (
+        package["required_next_action"]
+        == "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline"
+    )
+    assert package["constraint_graph_exhausted_repair_status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+    assert package["constraint_graph_falsified_repair_row_count"] == 11
+    assert package["next_candidate_family_lane"] == "same_venue_reprobe_strict_fv_repair"
+    assert package["next_candidate_family_lanes"][:2] == [
+        {
+            "lane_id": "same_venue_reprobe_strict_fv_repair",
+            "source_package": "broad_same_venue_reprobe",
+            "status": "blocked_pending_strict_fv_notional_spread_repair",
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "required_next_action": "repair_reprobe_requested_notional_strict_fv_and_spread_before_after_cost_edge_review",
+            "repair_bucket_counts": {
+                "missing_requested_notional": 10,
+                "missing_strict_fv_linkage": 10,
+                "wide_spread": 7,
+            },
+            "sample_rows": [
+                {
+                    "candidate_key": "spread-a",
+                    "family": "spread_dislocation_mean_reversion",
+                    "market_id": "m1",
+                    "token_id": "t1",
+                    "trade_side": "buy",
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                    "runtime_policy_eligible": False,
+                }
+            ],
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+        {
+            "lane_id": "polymarket_constraint_graph",
+            "source_package": "constraint_graph_resolution_source_provenance_repair_package",
+            "status": "falsified_or_exhausted",
+            "candidate_count": 0,
+            "falsified_repair_row_count": 11,
+            "required_next_action": "do_not_reopen_without_new_external_named_resolution_source_artifact",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+            "runtime_policy_eligible": False,
+        },
+    ]
+    assert "constraint_graph_provenance_exhausted_current_lane_falsified" in package["blockers"]
+    assert "constraint_graph_blocked_candidates" not in package["blockers"]
+    assert package["constraint_graph_repair_frontier"][0]["paper_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_existential_status_redirects_exhausted_constraint_graph_lane_to_next_alpha_family() -> None:
+    module = _load_module()
+
+    status = module._build_existential_monetization_status(
+        money_extraction_blocker_plan={"required_next_action": "stale_plan_action"},
+        effective_paper_pnl_lcb_review_package={
+            "pnl_lcb_passed": False,
+            "paper_pnl_sample_count": 10,
+            "lower_confidence_bound": -0.1,
+            "mean_paper_pnl": -0.03,
+            "median_paper_pnl": -0.02,
+            "blockers": ["paper_pnl_lcb_negative"],
+        },
+        kill_or_alternate_family_discovery_decision_package={"current_direction_kill_recommended": True},
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_constraint_graph_provenance_exhausted_current_lane_falsified",
+            "required_next_action": "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline",
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "repair_row_count": 11,
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+        },
+        polymarket_constraint_graph={
+            "blocked_count": 11,
+            "blocker_counts": {"missing_rules_provenance": 11},
+            "blocked_rows": [
+                {
+                    "event_id": "event-dead",
+                    "relation_group": "dead-binary",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                    "paper_execution_authorized": True,
+                    "live_execution_authorized": True,
+                }
+            ],
+        },
+        prediction_market_alpha_map={"positive_edge_candidate_count": 0, "paper_review_candidate_count": 0},
+        same_venue_reprobe_repair_queue={"repair_bucket_counts": {}},
+    )
+
+    assert status["verdict"] == "PAUSE_AND_PROVE"
+    assert status["current_direction_decision"] == "constraint_graph_provenance_lane_falsified_redirect_to_next_alpha_family"
+    assert (
+        status["required_next_action"]
+        == "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline"
+    )
+    assert status["required_proof_disproof_artifact"] == "bounded_prediction_market_alpha_map_generation_package"
+    assert status["proof_frontier"]["constraint_graph_resolution_source_repair_status"] == "blocked_v2_resolution_source_provenance_exhausted_requires_falsification"
+    assert status["proof_frontier"]["frontier_rows"][0]["paper_execution_authorized"] is False
+    assert status["paper_execution_authorized"] is False
+    assert status["live_execution_authorized"] is False
+    assert status["ready_for_live_submit"] is False
+    assert status["ready_to_load_funds"] is False
+
+
+
+def test_alpha_map_generation_package_routes_materialized_positive_edges_to_risk_fill_proof() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={
+            "artifact_present": True,
+            "candidate_count": 2,
+            "positive_edge_candidate_count": 2,
+            "paper_review_candidate_count": 0,
+            "blocked_candidate_count": 2,
+            "edge_proof_state": {
+                "status": "positive_edge_candidates_need_risk_fill_proof",
+                "positive_edge_blocker_counts": {"fill_replay_missing": 2, "missing_risk_terms": 2},
+                "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+                "proof_frontier_candidates": [
+                    {
+                        "candidate_key": "candidate-a",
+                        "family": "constraint_violation",
+                        "venue": "polymarket",
+                        "market_id": "market-a",
+                        "outcome_id": "constraint:multi_outcome_underround",
+                        "alpha_score": 2.04,
+                        "expected_edge_after_costs_bps": 450.0,
+                        "blockers": ["fill_replay_missing", "missing_risk_terms"],
+                        "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+                        "primary_next_proof_term": "resolution_risk",
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+                "paper_execution_authorized": True,
+                "live_execution_authorized": True,
+            },
+        },
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 9,
+            "candidate_count": 2,
+            "no_edge_count": 3,
+            "blocked_count": 1,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_alpha_map_edge_candidates_need_risk_fill_proof"
+    assert package["required_next_action"] == "prove_constraint_graph_edge_with_resolution_risk_freshness_fill_replay_offline"
+    assert package["alpha_map_artifact_present"] is True
+    assert package["alpha_map_positive_edge_candidate_count"] == 2
+    assert package["alpha_map_edge_proof_status"] == "positive_edge_candidates_need_risk_fill_proof"
+    assert package["alpha_map_edge_proof_blocker_counts"] == {"fill_replay_missing": 2, "missing_risk_terms": 2}
+    assert package["alpha_map_edge_proof_required_terms"] == ["resolution_risk", "manipulation_risk", "fill_replay"]
+    assert package["alpha_map_edge_proof_frontier_candidates"] == [
+        {
+            "candidate_key": "candidate-a",
+            "family": "constraint_violation",
+            "venue": "polymarket",
+            "market_id": "market-a",
+            "outcome_id": "constraint:multi_outcome_underround",
+            "alpha_score": 2.04,
+            "expected_edge_after_costs_bps": 450.0,
+            "blockers": ["fill_replay_missing", "missing_risk_terms"],
+            "required_proof_terms": ["resolution_risk", "manipulation_risk", "fill_replay"],
+            "primary_next_proof_term": "resolution_risk",
+            "paper_execution_authorized": False,
+            "live_execution_authorized": False,
+        }
+    ]
+    assert package["paper_candidate_pool_additions_ready_count"] == 0
+    assert package["candidate_shortfall_after_generation"] == 5
+    assert "alpha_map_candidate_pool_shortfall" in package["blockers"]
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+
+
+def test_alpha_map_generation_package_treats_constraint_graph_no_edge_as_falsification_not_missing_source() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 12,
+            "candidate_count": 0,
+            "no_edge_count": 4,
+            "blocked_count": 0,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_constraint_graph_no_edge_candidates"
+    assert package["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert package["source_artifact_count"] == 1
+    assert package["source_row_count"] == 12
+    assert package["usable_source_candidate_row_count"] == 0
+    assert package["constraint_graph_no_edge_count"] == 4
+    assert "constraint_graph_no_edge_candidates" in package["blockers"]
+
+
+def test_alpha_map_generation_package_routes_mixed_no_edge_and_blocked_graph_to_repair() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        prediction_market_alpha_map={"artifact_present": False, "candidate_count": 0},
+        cross_venue_ev={},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 98,
+            "candidate_count": 0,
+            "no_edge_count": 25,
+            "blocked_count": 24,
+            "blocker_counts": {"missing_rules_provenance": 24},
+            "blocked_rows": [
+                {
+                    "event_id": "event-missing-rules",
+                    "relation_group": "binary-pair",
+                    "constraint_type": "binary_complement_underround",
+                    "blockers": ["missing_rules_provenance"],
+                }
+            ],
+            "no_edge_rows": [
+                {
+                    "event_id": "event-no-edge",
+                    "relation_group": "clean-binary-pair",
+                    "constraint_type": "binary_complement_underround",
+                    "reason": "true_no_constraint_violation_after_costs",
+                }
+            ],
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+    )
+
+    assert package["status"] == "blocked_constraint_graph_rows_need_repair"
+    assert package["required_next_action"] == "repair_constraint_graph_source_row_metadata_or_expand_family_offline"
+    assert package["constraint_graph_no_edge_count"] == 25
+    assert package["constraint_graph_blocked_count"] == 24
+    assert package["constraint_graph_repair_frontier"][0]["primary_blocker"] == "missing_rules_provenance"
+    assert "constraint_graph_no_edge_candidates" in package["blockers"]
+    assert "constraint_graph_blocked_candidates" in package["blockers"]
+
+
+def test_build_summary_routes_materialized_constraint_graph_to_alpha_map_artifact_build(tmp_path) -> None:
+    module = _load_module()
+    (tmp_path / "polymarket-constraint-graph-cycle-77.json").write_text(
+        json.dumps(
+            {
+                "artifact_type": "polymarket_constraint_graph",
+                "cycle_id": 77,
+                "advisory_only": True,
+                "not_for_runtime_policy": True,
+                "paper_execution_authorized": False,
+                "live_execution_authorized": False,
+                "source_row_count": 9,
+                "candidate_count": 2,
+                "no_edge_count": 3,
+                "blocked_count": 1,
+                "blocker_counts": {"constraint_not_exact": 1},
+                "blocked_rows": [
+                    {
+                        "event_id": "event-a",
+                        "relation_group": "basket-a",
+                        "constraint_type": "multi_outcome_underround",
+                        "blockers": ["constraint_not_exact"],
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+                "no_edge_rows": [
+                    {
+                        "event_id": "event-b",
+                        "relation_group": "basket-b",
+                        "constraint_type": "multi_outcome_underround",
+                        "reason": "true_no_constraint_violation_after_costs",
+                        "paper_execution_authorized": True,
+                        "live_execution_authorized": True,
+                    }
+                ],
+            }
+        )
+    )
+    (tmp_path / "cross-venue-ev-cycle-77.json").write_text(json.dumps({"schema": "cross_venue_ev_v1", "rows": []}))
+    (tmp_path / "broad-same-venue-reprobe-cycle-77.json").write_text(json.dumps({"candidate_count": 10}))
+
+    summary = module.build_summary(tmp_path)
+
+    assert summary["latest_artifacts"]["polymarket_constraint_graph"] == "polymarket-constraint-graph-cycle-77.json"
+    package = summary["bounded_prediction_market_alpha_map_generation_package"]
+    assert package["status"] == "blocked_alpha_map_artifact_not_materialized"
+    assert package["required_next_action"] == "build_prediction_market_alpha_map_artifact_from_constraint_graph_candidates_offline"
+    assert package["constraint_graph_candidate_count"] == 2
+    assert package["source_row_count"] == 9
+    graph = summary["polymarket_constraint_graph"]
+    assert graph["blocked_rows"][0]["paper_execution_authorized"] is False
+    assert graph["blocked_rows"][0]["live_execution_authorized"] is False
+    assert graph["no_edge_rows"][0]["paper_execution_authorized"] is False
+    assert graph["no_edge_rows"][0]["live_execution_authorized"] is False
+
+
+def test_alpha_generation_routes_past_killed_same_venue_zero_spread_family() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={},
+        cross_venue_ev={"rows": []},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 12,
+            "candidate_count": 0,
+            "blocked_count": 6,
+            "no_edge_count": 4,
+            "blocker_counts": {"missing_rules_provenance": 6},
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "repair_row_count": 6,
+            "materialized_named_source_group_count": 0,
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "fill_realism_blocker_counts": {"wide_spread": 10},
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "failed_fresh_same_venue_reprobe_zero_spread_survivors",
+            "spread_viability_decision": "kill_same_venue_family_or_expand_next_alpha_family",
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "candidate_pool_after_spread_filter_count": 0,
+        },
+    )
+
+    assert package["next_candidate_family_lane"] == "prediction_market_alpha_family_expansion"
+    assert package["status"] == "blocked_current_candidate_lanes_falsified"
+    assert package["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert "same_venue_spread_family_falsified" in package["blockers"]
+    lanes = package["next_candidate_family_lanes"]
+    assert lanes[0]["lane_id"] == "prediction_market_alpha_family_expansion"
+    assert lanes[0]["paper_execution_authorized"] is False
+    assert lanes[1]["lane_id"] == "same_venue_reprobe_strict_fv_repair"
+    assert lanes[1]["status"] == "falsified_or_exhausted"
+    assert lanes[1]["required_next_action"] == "do_not_reopen_without_new_fresh_spread_survivor_evidence"
+    assert lanes[1]["paper_execution_authorized"] is False
+    assert lanes[1]["live_execution_authorized"] is False
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+
+def test_alpha_generation_routes_past_strict_fv_unlinked_same_venue_family() -> None:
+    module = _load_module()
+
+    package = module._build_bounded_prediction_market_alpha_map_generation_package(
+        bounded_alternate_family_discovery_experiment_package={
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "minimum_new_family_candidate_count": 5,
+        },
+        prediction_market_alpha_map={},
+        cross_venue_ev={"rows": []},
+        polymarket_constraint_graph={
+            "artifact_present": True,
+            "source_row_count": 12,
+            "candidate_count": 0,
+            "blocked_count": 6,
+            "no_edge_count": 4,
+            "blocker_counts": {"missing_rules_provenance": 6},
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "repair_row_count": 6,
+            "materialized_named_source_group_count": 0,
+        },
+        broad_same_venue_reprobe={
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "fair_value_available_count": 0,
+            "positive_after_cost_edge_count": 0,
+            "fair_value_unavailable_reason_counts": {"no_accepted_forecast_scorecard_segments": 10},
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families",
+            "strict_fv_linkage_decision": "kill_unlinked_family_or_expand_next_alpha_family",
+            "candidate_count": 10,
+            "fresh_quote_candidate_count": 10,
+            "candidate_pool_after_spread_filter_count": 4,
+            "strict_fv_linkage_missing_families": ["spread_dislocation_mean_reversion"],
+        },
+    )
+
+    assert package["next_candidate_family_lane"] == "prediction_market_alpha_family_expansion"
+    assert package["status"] == "blocked_current_candidate_lanes_falsified"
+    assert "same_venue_strict_fv_linkage_family_falsified" in package["blockers"]
+    lanes = package["next_candidate_family_lanes"]
+    assert lanes[1]["lane_id"] == "same_venue_reprobe_strict_fv_repair"
+    assert lanes[1]["status"] == "falsified_or_exhausted"
+    assert lanes[1]["strict_fv_linkage_decision"] == "kill_unlinked_family_or_expand_next_alpha_family"
+    assert lanes[1]["required_next_action"] == "do_not_reopen_without_new_strict_fv_linkage_evidence"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+
+
+def test_money_extraction_plan_routes_alpha_map_generation_package_over_alternate_discovery_package() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+        },
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_no_usable_alpha_source_rows",
+            "required_next_action": "materialize_constraint_graph_source_rows_from_polymarket_events_offline",
+            "source_artifact_count": 1,
+            "source_row_count": 2,
+            "usable_source_candidate_row_count": 0,
+            "candidate_shortfall_after_generation": 5,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "materialize_constraint_graph_source_rows_from_polymarket_events_offline"
+    assert paper_track["evidence"]["alpha_map_generation_status"] == "blocked_no_usable_alpha_source_rows"
+    assert paper_track["evidence"]["alpha_map_generation_source_row_count"] == 2
+    assert paper_track["evidence"]["alpha_map_generation_usable_source_candidate_row_count"] == 0
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+def test_money_extraction_plan_routes_expansion_after_same_venue_and_constraint_lanes_are_falsified() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_current_candidate_lanes_falsified",
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+            "source_artifact_count": 2,
+            "source_row_count": 110,
+            "usable_source_candidate_row_count": 0,
+            "candidate_shortfall_after_generation": 5,
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "failed_fresh_same_venue_reprobe_zero_spread_survivors",
+            "required_next_action": "kill_same_venue_spread_dislocation_family_or_expand_next_alpha_family_offline",
+            "spread_viability_decision": "kill_same_venue_family_or_expand_next_alpha_family",
+        },
+        constraint_graph_resolution_source_provenance_repair_package={
+            "status": "blocked_v2_resolution_source_provenance_exhausted_requires_falsification",
+            "required_next_action": "falsify_or_drop_unrepairable_constraint_graph_rows_without_named_resolution_source",
+            "repair_row_count": 29,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert plan["tracks"][0]["next_action"] == "expand_or_falsify_next_prediction_market_alpha_family_offline"
+    assert plan["tracks"][0]["evidence"]["alpha_map_generation_status"] == "blocked_current_candidate_lanes_falsified"
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+def test_money_extraction_plan_routes_same_venue_strict_repair_package_over_generic_alpha_route() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_constraint_graph_provenance_exhausted_current_lane_falsified",
+            "required_next_action": "repair_same_venue_reprobe_strict_fv_notional_and_spread_or_expand_next_alpha_family_offline",
+            "source_artifact_count": 2,
+            "source_row_count": 92,
+            "usable_source_candidate_row_count": 0,
+            "candidate_shortfall_after_generation": 5,
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "blocked_pending_same_venue_reprobe_strict_fv_notional_spread_repair",
+            "required_next_action": "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe",
+            "repair_track_counts": {
+                "requested_notional_materialization": 10,
+                "strict_fv_linkage_materialization": 10,
+                "spread_filter_or_fresh_reprobe": 4,
+            },
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "materialize_requested_notional_and_strict_fv_links_for_spread_filtered_same_venue_reprobe"
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+
+def test_money_extraction_plan_routes_alternate_family_discovery_package_over_decision() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "required_next_action": "run_bounded_alternate_family_discovery_experiment",
+            "current_direction_kill_recommended": True,
+            "residual_repair_continuation_allowed": False,
+        },
+        bounded_alternate_family_discovery_experiment_package={
+            "status": "blocked_no_alternate_family_artifact",
+            "required_next_action": "generate_bounded_prediction_market_alpha_map_candidate_families_offline",
+            "alternate_family_candidate_count": 0,
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_alternate_discovery": 5,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "generate_bounded_prediction_market_alpha_map_candidate_families_offline"
+    assert paper_track["evidence"]["alternate_family_discovery_status"] == "blocked_no_alternate_family_artifact"
+    assert paper_track["evidence"]["alternate_family_discovery_candidate_count"] == 0
+    assert paper_track["evidence"]["alternate_family_discovery_shortfall"] == 5
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_changed"] is False
+
+
+def test_money_extraction_plan_routes_kill_or_alternate_family_decision_over_failed_proof_disproof() -> None:
+    module = _load_module()
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"next_blocker_id": "paper_pnl_lcb_persistent_negative_across_fresh_samples"},
+        paper_pnl_lcb_review_package={"review_ready": True, "pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        non_quarantined_residual_gap_repair_proof_disproof_package={
+            "experiment_status": "failed_proof_disproof_candidate_pool_shortfall",
+            "required_next_action": "kill_current_direction_or_run_alternate_family_discovery",
+            "paper_candidate_pool_additions_ready_count": 0,
+            "candidate_shortfall_after_proof_disproof": 5,
+        },
+        kill_or_alternate_family_discovery_decision_package={
+            "decision": "run_bounded_alternate_family_discovery_experiment",
+            "required_next_action": "run_bounded_alternate_family_discovery_experiment",
+            "current_direction_kill_recommended": True,
+            "residual_repair_continuation_allowed": False,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10, "positive_after_cost_edge_count": 0},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"ev_available_count": 0, "positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={"operator_review_manifest_ready": False},
+        capital_prefunding_readiness_package={"ready_to_load_funds": False},
+    )
+
+    assert plan["required_next_action"] == "run_bounded_alternate_family_discovery_experiment"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "run_bounded_alternate_family_discovery_experiment"
+    assert paper_track["evidence"]["kill_or_alternate_family_decision"] == "run_bounded_alternate_family_discovery_experiment"
+    assert paper_track["evidence"]["residual_repair_continuation_allowed"] is False
     assert plan["paper_execution_authorized"] is False
     assert plan["live_execution_authorized"] is False
     assert plan["runtime_policy_changed"] is False

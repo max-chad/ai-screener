@@ -52,6 +52,10 @@ from src.reporting.broad_same_venue_reprobe import build_broad_same_venue_reprob
 from src.reporting.forecast_scorecard_repair import build_forecast_scorecard_repair_artifact
 from src.reporting.prediction_market_alpha_map import build_prediction_market_alpha_map_artifact
 from src.reporting.venue_artifacts import build_venue_evidence_artifact, normalize_venue_evidence_rows
+from src.signals.constraint_graph import (
+    build_polymarket_constraint_graph_artifact,
+    materialize_polymarket_constraint_graph_source_rows,
+)
 from src.signals.cross_venue_matching import build_cross_venue_equivalence_artifact
 from src.signals.cross_venue_outcome_arbitrage import build_cross_venue_outcome_arbitrage_artifact
 from src.signals.hyperliquid_parity import build_hyperliquid_parity_artifact
@@ -4743,6 +4747,7 @@ def _prediction_market_alpha_map_disabled_summary() -> dict[str, Any]:
         "prediction_market_alpha_map_live_execution_authorized": False,
         "prediction_market_alpha_map_source_artifact_count": 0,
         "prediction_market_alpha_map_candidate_count": 0,
+        "prediction_market_alpha_map_positive_edge_candidate_count": 0,
         "prediction_market_alpha_map_paper_review_candidate_count": 0,
         "prediction_market_alpha_map_blocked_candidate_count": 0,
         "prediction_market_alpha_map_blocker_counts": {},
@@ -4840,15 +4845,122 @@ def _cross_venue_ev_alpha_candidates(payload: Mapping[str, object] | None) -> li
     return candidates
 
 
+def _constraint_graph_alpha_candidates(payload: Mapping[str, object] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not isinstance(payload, Mapping):
+        return [], []
+    source_guardrails_ok = (
+        payload.get("artifact_type") == "polymarket_constraint_graph"
+        and payload.get("advisory_only") is True
+        and payload.get("not_for_runtime_policy") is True
+        and payload.get("paper_execution_authorized") is False
+        and payload.get("live_execution_authorized") is False
+    )
+    candidates: list[dict[str, Any]] = []
+    raw_candidates = payload.get("candidates")
+    if isinstance(raw_candidates, Sequence) and not isinstance(raw_candidates, (str, bytes, bytearray)):
+        for row in raw_candidates:
+            if not isinstance(row, Mapping):
+                continue
+            market_id = str(row.get("market_id") or "").strip()
+            if not market_id:
+                market_ids = row.get("market_ids")
+                if isinstance(market_ids, Sequence) and not isinstance(market_ids, (str, bytes, bytearray)):
+                    market_id = next((str(item).strip() for item in market_ids if str(item).strip()), "")
+            outcome_id = str(row.get("outcome_id") or row.get("constraint_type") or "").strip()
+            best_bid = row.get("best_bid")
+            best_ask = row.get("best_ask")
+            if not market_id or not outcome_id or best_bid is None or best_ask is None:
+                continue
+            fill_replay_source = row.get("fill_replay_source")
+            manipulation_risk_source = row.get("manipulation_risk_source")
+            candidate = dict(row)
+            candidate.update(
+                {
+                    "candidate_key": str(row.get("candidate_key") or "").strip(),
+                    "family": str(row.get("family") or "constraint_violation").strip(),
+                    "venue": "polymarket",
+                    "market_id": market_id,
+                    "outcome_id": outcome_id,
+                    "public_source_provenance": "polymarket_constraint_graph_artifact" if source_guardrails_ok else "",
+                    "fee_slippage_ready": source_guardrails_ok,
+                    "quote_freshness_ready": source_guardrails_ok,
+                    "fill_replay_ready": row.get("fill_replay_ready") is True,
+                    "fill_replay_source": fill_replay_source.strip() if isinstance(fill_replay_source, str) else "",
+                    "fill_replay_price": row.get("fill_replay_price"),
+                    "fill_replay_notional": row.get("fill_replay_notional"),
+                    "resolution_risk_status": str(row.get("resolution_risk_status") or "").strip(),
+                    "manipulation_risk_status": str(row.get("manipulation_risk_status") or "").strip(),
+                    "manipulation_risk_source": manipulation_risk_source.strip() if isinstance(manipulation_risk_source, str) else "",
+                    "wash_trading_check_passed": row.get("wash_trading_check_passed") is True,
+                    "thin_book_check_passed": row.get("thin_book_check_passed") is True,
+                    "mnpi_or_sensitive_source_risk": False,
+                    "public_source_staleness_score": 0.0,
+                    "cross_venue_confirmed": False,
+                    "advisory_only": True,
+                    "not_for_runtime_policy": True,
+                    "paper_execution_authorized": False,
+                    "live_execution_authorized": False,
+                }
+            )
+            candidates.append(candidate)
+    no_edge_rows: list[dict[str, Any]] = []
+    raw_no_edge = payload.get("no_edge_rows")
+    if isinstance(raw_no_edge, Sequence) and not isinstance(raw_no_edge, (str, bytes, bytearray)):
+        no_edge_rows = [dict(row) for row in raw_no_edge if isinstance(row, Mapping)]
+    return candidates, no_edge_rows
+
+
+def _build_polymarket_constraint_graph_summary(
+    config: CycleRunnerConfig,
+    *,
+    cycle_id: int,
+    polymarket_bundles: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    source_artifact_name = f"polymarket-constraint-graph-source-rows-cycle-{cycle_id}.json"
+    source_payload = materialize_polymarket_constraint_graph_source_rows(
+        cycle_id=cycle_id,
+        bundles=polymarket_bundles,
+    )
+    _write_json_artifact_atomic(config.artifacts_dir / source_artifact_name, source_payload)
+    rows = source_payload.get("rows") if isinstance(source_payload.get("rows"), list) else []
+    graph_artifact_name = None
+    graph_payload: dict[str, Any] | None = None
+    if rows:
+        graph_artifact_name = f"polymarket-constraint-graph-cycle-{cycle_id}.json"
+        graph_payload = build_polymarket_constraint_graph_artifact(cycle_id=cycle_id, rows=rows)
+        _write_json_artifact_atomic(config.artifacts_dir / graph_artifact_name, graph_payload)
+    return {
+        "polymarket_constraint_graph_source_rows_artifact_path": source_artifact_name,
+        "polymarket_constraint_graph_artifact_path": graph_artifact_name,
+        "polymarket_constraint_graph_advisory_only": True,
+        "polymarket_constraint_graph_not_for_runtime_policy": True,
+        "polymarket_constraint_graph_paper_execution_authorized": False,
+        "polymarket_constraint_graph_live_execution_authorized": False,
+        "polymarket_constraint_graph_source_row_count": int(source_payload.get("source_row_count", 0)),
+        "polymarket_constraint_graph_skipped_bundle_count": int(source_payload.get("skipped_bundle_count", 0)),
+        "polymarket_constraint_graph_skipped_token_count": int(source_payload.get("skipped_token_count", 0)),
+        "polymarket_constraint_graph_skip_reason_counts": dict(source_payload.get("skip_reason_counts", {})),
+        "polymarket_constraint_graph_candidate_count": int((graph_payload or {}).get("candidate_count", 0)),
+        "polymarket_constraint_graph_blocked_count": int((graph_payload or {}).get("blocked_count", 0)),
+        "polymarket_constraint_graph_no_edge_count": int((graph_payload or {}).get("no_edge_count", 0)),
+        "polymarket_constraint_graph_blocker_counts": dict((graph_payload or {}).get("blocker_counts", {})),
+    }
+
+
 def _build_prediction_market_alpha_map_summary(config: CycleRunnerConfig, *, cycle_id: int) -> dict[str, Any]:
     hyperliquid_probability_comparison = _load_json_artifact(
         config.artifacts_dir / f"hyperliquid-probability-comparison-cycle-{cycle_id}.json"
     )
     cross_venue_ev = _load_json_artifact(config.artifacts_dir / f"cross-venue-ev-cycle-{cycle_id}.json")
-    source_artifact_count = sum(1 for payload in (hyperliquid_probability_comparison, cross_venue_ev) if payload is not None)
+    constraint_graph = _load_json_artifact(config.artifacts_dir / f"polymarket-constraint-graph-cycle-{cycle_id}.json")
+    constraint_graph_candidates, constraint_graph_no_edge_rows = _constraint_graph_alpha_candidates(constraint_graph)
+    source_artifact_count = sum(
+        1 for payload in (hyperliquid_probability_comparison, cross_venue_ev, constraint_graph) if payload is not None
+    )
     candidates = [
         *_hyperliquid_probability_comparison_alpha_candidates(hyperliquid_probability_comparison),
         *_cross_venue_ev_alpha_candidates(cross_venue_ev),
+        *constraint_graph_candidates,
     ]
     if source_artifact_count <= 0 or not candidates:
         summary = _prediction_market_alpha_map_disabled_summary()
@@ -4856,7 +4968,11 @@ def _build_prediction_market_alpha_map_summary(config: CycleRunnerConfig, *, cyc
         return summary
 
     artifact_name = f"prediction-market-alpha-map-cycle-{cycle_id}.json"
-    artifact_payload = build_prediction_market_alpha_map_artifact(cycle_id=cycle_id, candidates=candidates)
+    artifact_payload = build_prediction_market_alpha_map_artifact(
+        cycle_id=cycle_id,
+        candidates=candidates,
+        no_edge_rows=constraint_graph_no_edge_rows,
+    )
     _write_json_artifact_atomic(config.artifacts_dir / artifact_name, artifact_payload)
     return {
         "prediction_market_alpha_map_artifact_path": artifact_name,
@@ -4866,6 +4982,9 @@ def _build_prediction_market_alpha_map_summary(config: CycleRunnerConfig, *, cyc
         "prediction_market_alpha_map_live_execution_authorized": False,
         "prediction_market_alpha_map_source_artifact_count": source_artifact_count,
         "prediction_market_alpha_map_candidate_count": int(artifact_payload.get("candidate_count", 0)),
+        "prediction_market_alpha_map_positive_edge_candidate_count": int(
+            artifact_payload.get("positive_edge_candidate_count", 0)
+        ),
         "prediction_market_alpha_map_paper_review_candidate_count": int(
             artifact_payload.get("paper_review_candidate_count", 0)
         ),
@@ -6076,6 +6195,11 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             cycle_id=record.cycle_id,
             cross_venue_arbitrage_artifact=cross_venue_outcome_arbitrage_result["artifact_payload"],
         )
+        polymarket_constraint_graph_summary = _build_polymarket_constraint_graph_summary(
+            config,
+            cycle_id=record.cycle_id,
+            polymarket_bundles=polymarket_bundles,
+        )
         prediction_market_alpha_map_summary = _build_prediction_market_alpha_map_summary(
             config,
             cycle_id=record.cycle_id,
@@ -6166,6 +6290,7 @@ def run_single_cycle(config: CycleRunnerConfig) -> dict[str, Any]:
             **cross_venue_equivalence_summary,
             **cross_venue_outcome_arbitrage_summary,
             **cross_venue_ev_summary,
+            **polymarket_constraint_graph_summary,
             **prediction_market_alpha_map_summary,
             **broad_same_venue_reprobe_summary,
             **forecast_scorecard_repair_summary,

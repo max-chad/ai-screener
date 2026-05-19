@@ -495,3 +495,40 @@ def test_polymarket_adapter_blocks_duplicate_clob_token_ids_without_silent_dedup
     assert rows[0].quote_evidence_status == "blocked"
     assert rows[0].quote_block_reason == "duplicate_clob_token_ids"
     assert rows[0].executable_evidence is False
+
+
+def test_polymarket_adapter_preserves_source_context_for_identity_triage() -> None:
+    bundle = {
+        "market": {
+            "id": "pm-context",
+            "condition_id": "cond-context",
+            "event_id": "event-context",
+            "question": "Will Bitcoin be above $100,000 on December 31?",
+            "title": "BTC above $100k by year end?",
+            "event_title": "Bitcoin price markets",
+            "slug": "bitcoin-above-100000-december-31",
+            "event_slug": "bitcoin-price-markets",
+            "rules_text": "Resolves using the official BTC/USD settlement source.",
+            "outcomes": ["Yes"],
+            "clob_token_ids": ["tok-yes"],
+            "token_outcome_map": {"tok-yes": {"outcome": "Yes", "outcome_index": 0}},
+        },
+        "token_data": {
+            "tok-yes": {
+                "book": {
+                    "bids": [{"price": "0.49", "size": "5"}],
+                    "asks": [{"price": "0.51", "size": "5"}],
+                }
+            }
+        },
+    }
+
+    [row] = polymarket_bundle_to_outcome_markets(bundle)
+    payload = row.to_artifact_dict()
+
+    assert payload["question"] == "Will Bitcoin be above $100,000 on December 31?"
+    assert payload["title"] == "BTC above $100k by year end?"
+    assert payload["event_title"] == "Bitcoin price markets"
+    assert payload["slug"] == "bitcoin-above-100000-december-31"
+    assert payload["event_slug"] == "bitcoin-price-markets"
+    assert payload["rules_text"] == "Resolves using the official BTC/USD settlement source."

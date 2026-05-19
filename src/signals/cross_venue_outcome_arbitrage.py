@@ -649,7 +649,7 @@ def _base_row(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket) -> 
 
 def _identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
     key = row.contract_key
-    return {
+    identity = {
         "venue": key.venue,
         "venue_market_id": key.venue_market_id,
         "venue_token_id": key.venue_token_id,
@@ -664,6 +664,11 @@ def _identity(row: NormalizedOutcomeMarket) -> dict[str, Any]:
         "rules_source": row.rules_source,
         "executable_evidence": row.executable_evidence,
     }
+    for field in ("question", "title", "event_title", "slug", "event_slug"):
+        value = row.source_context.get(field, "")
+        if value:
+            identity[field] = value
+    return identity
 
 
 def _quote_age_seconds(left: NormalizedOutcomeMarket, right: NormalizedOutcomeMarket, *, as_of_ts_ms: int) -> float | None:
