@@ -59,6 +59,7 @@ def polymarket_bundle_to_outcome_markets(bundle: Mapping[str, Any]) -> list[Norm
                 rules_text=_rules_text(market),
                 rules_source=_rules_source(market),
                 quote_block_reason=quote_block_reason,
+                source_context=_source_context(market),
             )
         )
     return rows
@@ -181,6 +182,15 @@ def _rules_source(market: Mapping[str, Any]) -> str:
     if _optional_text(market.get("rules_text")):
         return "polymarket.rules_text"
     return ""
+
+
+def _source_context(market: Mapping[str, Any]) -> dict[str, str]:
+    context: dict[str, str] = {}
+    for field in ("question", "title", "event_title", "slug", "event_slug"):
+        value = _optional_text(market.get(field))
+        if value:
+            context[field] = value
+    return context
 
 
 def _snapshot_ts_ms(bundle: Mapping[str, Any]) -> int:

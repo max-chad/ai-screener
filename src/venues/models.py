@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -60,6 +60,7 @@ class OutcomeContractKey:
         rules_text: str = "",
         rules_source: str = "",
         quote_block_reason: str | None = None,
+        source_context: Mapping[str, str] | None = None,
     ) -> NormalizedOutcomeMarket:
         return NormalizedOutcomeMarket.from_contract_key(
             contract_key=self,
@@ -67,6 +68,7 @@ class OutcomeContractKey:
             rules_text=rules_text,
             rules_source=rules_source,
             quote_block_reason=quote_block_reason,
+            source_context=source_context,
         )
 
 
@@ -166,6 +168,7 @@ class NormalizedOutcomeMarket:
     advisory_only: bool = True
     not_for_runtime_policy: bool = True
     all_mids_executable_evidence: bool = False
+    source_context: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_contract_key(
@@ -176,6 +179,7 @@ class NormalizedOutcomeMarket:
         rules_text: str = "",
         rules_source: str = "",
         quote_block_reason: str | None = None,
+        source_context: Mapping[str, str] | None = None,
     ) -> NormalizedOutcomeMarket:
         block_reason = quote_block_reason
         executable = bool(book and book.is_two_sided)
@@ -197,6 +201,11 @@ class NormalizedOutcomeMarket:
             quote_evidence_status=status,
             quote_block_reason=block_reason,
             executable_evidence=executable,
+            source_context={
+                str(key): str(value)
+                for key, value in dict(source_context or {}).items()
+                if str(key).strip() and str(value or "").strip()
+            },
         )
 
     def to_artifact_dict(self) -> dict[str, Any]:
@@ -218,6 +227,11 @@ class NormalizedOutcomeMarket:
             "contract_class": self.contract_key.contract_class,
             "rules_text": self.rules_text,
             "rules_source": self.rules_source,
+            "question": self.source_context.get("question", ""),
+            "title": self.source_context.get("title", ""),
+            "event_title": self.source_context.get("event_title", ""),
+            "slug": self.source_context.get("slug", ""),
+            "event_slug": self.source_context.get("event_slug", ""),
             "quote_evidence_status": self.quote_evidence_status,
             "quote_block_reason": self.quote_block_reason,
             "executable_evidence": self.executable_evidence,
