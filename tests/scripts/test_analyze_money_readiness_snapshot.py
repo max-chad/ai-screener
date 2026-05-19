@@ -5431,6 +5431,62 @@ def test_money_extraction_plan_does_not_reopen_exhausted_constraint_graph_proven
 
 
 
+def test_money_extraction_plan_routes_to_cross_venue_triage_refinement_when_alpha_family_selected() -> None:
+    module = _load_module()
+
+    plan = module._build_money_extraction_blocker_plan(
+        trading_readiness_blocker_burndown={"blocker_count": 1},
+        paper_pnl_lcb_review_package={"pnl_lcb_passed": False, "blockers": ["paper_pnl_lcb_negative"]},
+        paper_candidate_quality_repair_plan={"candidate_quality_repair_required": True},
+        post_quarantine_candidate_pool_repair_package={"quarantine_created_pool_shortfall": True},
+        bounded_prediction_market_alpha_map_generation_package={
+            "status": "blocked_current_candidate_lanes_falsified",
+            "required_next_action": "expand_or_falsify_next_prediction_market_alpha_family_offline",
+        },
+        same_venue_reprobe_strict_fv_notional_spread_repair_package={
+            "status": "failed_no_accepted_strict_fv_linkage_for_spread_survivor_families",
+            "required_next_action": "kill_same_venue_strict_fv_unlinked_family_or_expand_next_alpha_family_offline",
+        },
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_alpha_family_repair_package={
+            "status": "blocked_cross_venue_mixed_identity_triage_before_identity_repair",
+            "required_next_action": "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair",
+            "primary_blocker": "mixed_polymarket_context_triage_before_contract_identity_repair",
+            "contract_identity_triage_counts": {"non_crypto_polymarket_context": 28, "unknown_context": 32},
+            "identity_triage_repair_actions": [
+                "drop_or_narrow_non_crypto_polymarket_pairs",
+                "classify_unknown_polymarket_context_before_identity_repair",
+            ],
+            "paper_execution_authorized": True,
+            "live_execution_authorized": True,
+            "runtime_policy_eligible": True,
+        },
+        broad_same_venue_reprobe={"candidate_count": 10},
+        cross_venue_outcome_arbitrage={"exact_pair_count": 0},
+        cross_venue_ev={"positive_after_cost_count": 0},
+        tiny_live_prep_manifest_package={},
+        capital_prefunding_readiness_package={},
+    )
+
+    assert plan["required_next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    paper_track = plan["tracks"][0]
+    assert paper_track["next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    assert paper_track["evidence"]["cross_venue_alpha_repair_status"] == "blocked_cross_venue_mixed_identity_triage_before_identity_repair"
+    cross_track = plan["tracks"][2]
+    assert cross_track["next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    assert cross_track["evidence"]["contract_identity_triage_counts"] == {
+        "non_crypto_polymarket_context": 28,
+        "unknown_context": 32,
+    }
+    assert plan["paper_execution_authorized"] is False
+    assert plan["live_execution_authorized"] is False
+    assert plan["runtime_policy_eligible"] is False
+
+
+
 def test_kill_or_alternate_family_decision_blocks_more_residual_repair_after_failed_proof_disproof() -> None:
     module = _load_module()
     package = module._build_kill_or_alternate_family_discovery_decision_package(
@@ -5968,6 +6024,73 @@ def test_cross_venue_alpha_family_repair_package_blocks_identity_repair_when_sou
     assert package["live_execution_authorized"] is False
     assert package["runtime_policy_eligible"] is False
 
+
+
+def test_cross_venue_alpha_family_repair_package_routes_mixed_context_triage_before_identity_repair() -> None:
+    module = _load_module()
+
+    package = module._build_cross_venue_alpha_family_repair_package(
+        prediction_market_alpha_family_expansion_package={
+            "status": "blocked_pending_cross_venue_identity_repair_or_falsification",
+            "required_next_action": "repair_or_falsify_cross_venue_contract_identity_side_polarity_fee_provenance_offline",
+        },
+        cross_venue_outcome_arbitrage={
+            "candidate_pair_count": 2,
+            "exact_pair_count": 0,
+            "non_exact_reason_counts": {
+                "missing_expiry": 2,
+                "missing_settlement_source": 2,
+                "missing_target_price": 2,
+                "missing_underlying": 2,
+            },
+            "rows": [
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_expiry"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-no-context",
+                        "venue_token_id": "tok-no-context",
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC"},
+                },
+                {
+                    "blocked_reason": "missing_underlying",
+                    "equivalence_reasons": ["missing_underlying", "missing_target_price"],
+                    "left": {
+                        "venue": "polymarket",
+                        "venue_market_id": "pm-football",
+                        "venue_token_id": "tok-football",
+                        "question": "Will this candidate win the Premier League?",
+                        "paper_execution_authorized": True,
+                        "runtime_policy_eligible": True,
+                    },
+                    "right": {"venue": "hyperliquid", "underlying": "BTC"},
+                },
+            ],
+        },
+        cross_venue_ev={"source_pair_count": 2},
+        hyperliquid_probability={"available_count": 0},
+    )
+
+    assert package["status"] == "blocked_cross_venue_mixed_identity_triage_before_identity_repair"
+    assert package["primary_blocker"] == "mixed_polymarket_context_triage_before_contract_identity_repair"
+    assert package["required_next_action"] == "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
+    assert package["contract_identity_triage_counts"] == {
+        "source_context_missing": 1,
+        "non_crypto_polymarket_context": 1,
+    }
+    assert package["identity_triage_repair_actions"] == [
+        "drop_or_narrow_non_crypto_polymarket_pairs",
+        "materialize_missing_polymarket_source_context",
+    ]
+    assert package["frontier_rows"][0]["required_next_action"] == "materialize_source_context_before_contract_identity_repair"
+    assert package["frontier_rows"][1]["required_next_action"] == "drop_non_crypto_polymarket_pair_or_narrow_cross_venue_discovery"
+    assert package["paper_execution_authorized"] is False
+    assert package["live_execution_authorized"] is False
+    assert package["runtime_policy_eligible"] is False
+    assert package["frontier_rows"][1]["paper_execution_authorized"] is False
+    assert package["frontier_rows"][1]["runtime_policy_eligible"] is False
 
 
 def test_cross_venue_alpha_family_repair_package_not_selected_before_alpha_expansion() -> None:

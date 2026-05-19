@@ -4942,6 +4942,14 @@ def _build_cross_venue_alpha_family_repair_package(
     identity_triage_total = sum(contract_identity_triage_counts.values())
     non_crypto_identity_count = contract_identity_triage_counts.get("non_crypto_polymarket_context", 0)
     missing_context_identity_count = contract_identity_triage_counts.get("source_context_missing", 0)
+    unknown_context_identity_count = contract_identity_triage_counts.get("unknown_context", 0)
+    identity_triage_repair_actions: list[str] = []
+    if non_crypto_identity_count > 0:
+        identity_triage_repair_actions.append("drop_or_narrow_non_crypto_polymarket_pairs")
+    if missing_context_identity_count > 0:
+        identity_triage_repair_actions.append("materialize_missing_polymarket_source_context")
+    if unknown_context_identity_count > 0:
+        identity_triage_repair_actions.append("classify_unknown_polymarket_context_before_identity_repair")
 
     if (
         contract_identity_blocker_count > 0
@@ -4959,6 +4967,15 @@ def _build_cross_venue_alpha_family_repair_package(
         status = "blocked_cross_venue_discovery_narrowing_before_identity_repair"
         primary_blocker = "non_crypto_polymarket_context_in_cross_venue_frontier"
         required_next_action = "narrow_cross_venue_discovery_to_crypto_price_binary_rows_or_expand_next_alpha_family_offline"
+    elif (
+        contract_identity_blocker_count > 0
+        and identity_triage_total > 0
+        and non_crypto_identity_count > 0
+        and (missing_context_identity_count > 0 or unknown_context_identity_count > 0)
+    ):
+        status = "blocked_cross_venue_mixed_identity_triage_before_identity_repair"
+        primary_blocker = "mixed_polymarket_context_triage_before_contract_identity_repair"
+        required_next_action = "drop_non_crypto_pairs_and_materialize_missing_context_before_cross_venue_identity_repair"
     elif contract_identity_blocker_count > 0 or exact_pair_count <= 0:
         status = "blocked_contract_identity_repair_before_fee_ev_revalidation"
         primary_blocker = "missing_contract_identity_terms"
@@ -5001,6 +5018,7 @@ def _build_cross_venue_alpha_family_repair_package(
         or _int_count_dict(cross_venue_outcome_arbitrage, "fee_state_counts"),
         "hyperliquid_probability_unavailable_reason_counts": probability_unavailable_counts,
         "contract_identity_triage_counts": contract_identity_triage_counts,
+        "identity_triage_repair_actions": identity_triage_repair_actions,
         "runtime_policy_probability_bridge_enabled": False,
         "sample_limited_counts": False,
         "frontier_rows": _cross_venue_alpha_frontier_rows(cross_venue_outcome_arbitrage),
@@ -7557,6 +7575,7 @@ def _build_money_extraction_blocker_plan(
     same_venue_reprobe_strict_fv_notional_spread_repair_package: Mapping[str, Any] | None = None,
     constraint_graph_resolution_source_provenance_repair_package: Mapping[str, Any] | None = None,
     prediction_market_alpha_family_expansion_package: Mapping[str, Any] | None = None,
+    cross_venue_alpha_family_repair_package: Mapping[str, Any] | None = None,
     broad_same_venue_reprobe: Mapping[str, Any],
     cross_venue_outcome_arbitrage: Mapping[str, Any],
     cross_venue_ev: Mapping[str, Any],
@@ -7651,6 +7670,11 @@ def _build_money_extraction_blocker_plan(
     )
     alpha_family_expansion_action = str(alpha_family_expansion.get("required_next_action") or "")
     alpha_family_expansion_active = bool(alpha_family_expansion.get("status"))
+    cross_venue_alpha_repair = (
+        cross_venue_alpha_family_repair_package if isinstance(cross_venue_alpha_family_repair_package, Mapping) else {}
+    )
+    cross_venue_alpha_repair_action = str(cross_venue_alpha_repair.get("required_next_action") or "")
+    cross_venue_alpha_repair_active = bool(cross_venue_alpha_repair.get("status"))
     same_venue_strict_repair = (
         same_venue_reprobe_strict_fv_notional_spread_repair_package
         if isinstance(same_venue_reprobe_strict_fv_notional_spread_repair_package, Mapping)
@@ -7791,6 +7815,16 @@ def _build_money_extraction_blocker_plan(
         and same_venue_strict_repair_falsified
     ):
         paper_pnl_next_action = alpha_family_expansion_action
+    if (
+        not paper_pnl_passed
+        and candidate_quality_repair_required
+        and post_quarantine_pool_active
+        and alpha_family_expansion_active
+        and cross_venue_alpha_repair_active
+        and cross_venue_alpha_repair_action
+        and same_venue_strict_repair_falsified
+    ):
+        paper_pnl_next_action = cross_venue_alpha_repair_action
     if (
         not paper_pnl_passed
         and candidate_quality_repair_required
@@ -7975,6 +8009,9 @@ def _build_money_extraction_blocker_plan(
                     resolution_source_repair,
                     "repair_status_counts",
                 ),
+                "cross_venue_alpha_repair_status": cross_venue_alpha_repair.get("status"),
+                "cross_venue_alpha_repair_primary_blocker": cross_venue_alpha_repair.get("primary_blocker"),
+                "cross_venue_alpha_repair_required_next_action": cross_venue_alpha_repair.get("required_next_action"),
             },
             "blockers": paper_pnl_blockers,
             "next_action": paper_pnl_next_action,
@@ -8010,15 +8047,28 @@ def _build_money_extraction_blocker_plan(
                 "fee_state_counts": _as_dict(cross_venue_outcome_arbitrage, "fee_state_counts")
                 or _as_dict(cross_venue_ev, "fee_state_counts"),
                 "non_exact_reason_counts": _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts"),
+                "cross_venue_alpha_repair_status": cross_venue_alpha_repair.get("status"),
+                "cross_venue_alpha_repair_primary_blocker": cross_venue_alpha_repair.get("primary_blocker"),
+                "contract_identity_triage_counts": _int_count_dict(
+                    cross_venue_alpha_repair,
+                    "contract_identity_triage_counts",
+                ),
+                "identity_triage_repair_actions": _string_list(
+                    cross_venue_alpha_repair.get("identity_triage_repair_actions", [])
+                ),
             },
             "blockers": {
                 "non_exact_reason_counts": _as_dict(cross_venue_outcome_arbitrage, "non_exact_reason_counts"),
                 "fee_state_counts": _as_dict(cross_venue_outcome_arbitrage, "fee_state_counts")
                 or _as_dict(cross_venue_ev, "fee_state_counts"),
             },
-            "next_action": "repair_contract_exactness_side_polarity_and_fee_provenance"
-            if cross_venue_status == "blocked"
-            else "rank_exact_positive_after_cost_pairs_for_paper_review_only",
+            "next_action": cross_venue_alpha_repair_action
+            if cross_venue_status == "blocked" and cross_venue_alpha_repair_action
+            else (
+                "repair_contract_exactness_side_polarity_and_fee_provenance"
+                if cross_venue_status == "blocked"
+                else "rank_exact_positive_after_cost_pairs_for_paper_review_only"
+            ),
         },
         {
             "id": "tiny_live_prep",
@@ -9339,6 +9389,7 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
             constraint_graph_resolution_source_provenance_repair_package
         ),
         prediction_market_alpha_family_expansion_package=prediction_market_alpha_family_expansion_package,
+        cross_venue_alpha_family_repair_package=cross_venue_alpha_family_repair_package,
         broad_same_venue_reprobe=broad_same_venue_reprobe,
         cross_venue_outcome_arbitrage=cross_venue_outcome_arbitrage,
         cross_venue_ev=cross_venue_ev,
