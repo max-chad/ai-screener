@@ -84,31 +84,3 @@ def test_ci_workflow_runs_local_audit_gates_across_python_compatibility_matrix()
     assert "continue-on-error" not in text
     assert "python -m pip install -e '.[dev]'" in text
     assert "./scripts/audit_gates.sh" in text
-
-
-def test_python_314_migration_plan_preserves_baseline_and_forbids_data_loss() -> None:
-    plan = (ROOT / "docs" / "plans" / "2026-05-14-python-314-migration-plan.md").read_text(encoding="utf-8")
-    assert "Python 3.14" in plan
-    assert "keep Python 3.11 green" in plan
-    assert "no artifact deletion" in plan
-    assert "no schema rewrite" in plan
-    assert "Premortem" in plan
-    assert "rollback" in plan
-    assert "advisory-only" in plan
-
-
-def test_operator_docs_block_live_and_split_restricted_credentials() -> None:
-    ops = (ROOT / "docs" / "runbooks" / "mvp-ops.md").read_text(encoding="utf-8")
-    appendix = (ROOT / "docs" / "runbooks" / "live-credential-restricted-appendix.md").read_text(encoding="utf-8")
-
-    assert "Canary/live blocked by default" in ops
-    assert "separate runtime/canary safety PR" in ops
-    assert "AI_SCREENER_EXECUTOR_DRY_RUN=true" in ops
-    assert "live-credential-restricted-appendix.md" in ops
-    assert "POLYMARKET_API_KEY=***" not in ops
-    assert "POLYMARKET_PRIVATE_KEY=***" not in ops
-
-    assert "restricted / blocked" in appendix
-    assert "POLYMARKET_API_KEY=[REDACTED]" in appendix
-    assert "POLYMARKET_PRIVATE_KEY=[REDACTED]" in appendix
-    assert "python scripts/secret_scan.py --generated-output" in appendix

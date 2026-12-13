@@ -1,6 +1,6 @@
 [Unit]
 Description=AI Screener observe-only evidence collector
-Documentation=file:/opt/ai-screener/docs/runbooks/mvp-ops.md
+Documentation=file:/opt/ai-screener/README.md
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/opt/ai-screener/deploy/scripts/observe-only-cycle.sh
