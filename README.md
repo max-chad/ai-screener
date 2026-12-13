@@ -1,79 +1,158 @@
 # ai-screener
 
-> **Status: research-base closeout.**
->
-> This repository is preserved as a prediction-market alpha research base and
-> safety/infrastructure prototype. The current alpha hypothesis is closed: it
-> did not produce usable, positive after-cost candidates and must not be treated
-> as a live or paper-trading strategy.
+Исследовательский проект (апрель–май 2026): искал устойчивое торговое
+преимущество (edge) на рынках предсказаний, в основном на Polymarket.
+Все сделки были бумажными (paper): по артефактам проекта живые ордера не
+отправлялись. Edge найти не удалось, проект закрыт.
 
-## Operator verdict
+## Гипотеза
 
-- Verdict: **CLOSE current alpha hypothesis**.
-- Confidence: **high**.
-- Current use: reusable research infrastructure, artifacts, and guardrails.
-- Forbidden use: live trading, funding, paper expansion, or runtime policy
-  relaxation without a separately approved new hypothesis and proof plan.
+Цены отдельных бинарных контрактов на рынках предсказаний иногда
+расходятся со справедливой вероятностью события сильнее, чем стоят
+комиссия, спред и проскальзывание. Такие расхождения можно систематически
+находить по публичным данным и проверять без риска для капитала.
 
-The latest machine-readable closeout path is in
-`scripts/analyze_money_readiness_snapshot.py` and the closeout report is in
-`docs/reports/2026-05-19-ai-screener-closeout.md`.
+Расхождения искали в нескольких местах:
 
-Current audited state from the final bounded proof/disproof:
+- **одна площадка:** цена контракта против модельной справедливой
+  стоимости, аномально широкие спреды;
+- **связанные рынки:** логические ограничения между рынками одного события
+  (подмножество и надмножество, взаимоисключающие исходы), которые цены
+  нарушают;
+- **две площадки:** крипто-бинарные контракты Polymarket против
+  outcome-рынков Hyperliquid и вероятности, рассчитанной по spot и
+  волатильности;
+- **семантика:** случаи, когда заголовок рынка расходится с правилами
+  разрешения.
 
-- `money_printing_ready=false`
-- `readiness_percent=0`
-- `usable_source_candidate_row_count=0`
-- `alpha_map_positive_edge_candidate_count=0`
-- `paper_candidate_pool_additions_ready_count=0`
-- `candidate_shortfall_after_generation=5`
-- `project_closeout_review_recommended=true`
-- `recommended_operator_decision=close_or_radically_pivot_project_before_more_engineering`
+## Метод
 
-## What this repo is still good for
+Конвейер `src/run_cycle.py` в режиме наблюдения (observe-only) собирает
+рынки и стаканы, строит кандидатов, считает вероятности и издержки и
+сохраняет артефакт каждого цикла. Живое исполнение выключено по умолчанию.
+Решение по кандидату принимается после трёх фильтров, описанных ниже. Подробности и формулы: [docs/methodology.md](docs/methodology.md).
 
-Preserve and reuse these patterns in future projects:
+**1. EV после комиссий** (`src/validation/expected_value.py`,
+`src/validation/cross_venue_ev.py`). Издержки переводятся в доли
+вероятности: `c = p · (комиссия + спред/2 + adverse selection) / 10 000`.
+Отсюда точка безубыточности `p* = p ± c` и чистый EV `q − p*`, где `p` —
+цена, а `q` — вероятность по модели. Если нет проверенной комиссии
+(резервная не принимается), спреда, оценки adverse selection, ёмкости
+стакана, свежей котировки или вероятности с известным происхождением, EV
+не считается вовсе и ноль не подставляется. Для пар между площадками
+дополнительно нужна точная эквивалентность условий расчёта: актив, порог,
+срок, источник разрешения и полярность.
 
-- fail-closed paper/live/funding/runtime authorization;
-- after-cost EV gates and explicit fee/tick/min-size validation;
-- paper markout and lower-confidence-bound review;
-- family/segment quarantine after negative paper evidence;
-- artifact-first observe-only research loops;
-- source-provenance and identity guards;
-- machine-readable kill criteria;
-- tests that prevent hostile source payloads from authorizing execution.
+**2. Нижняя доверительная граница (LCB) по paper-сделкам.**
+`scripts/run_paper_only_canary.py` записывает симулированные сделки по
+кандидатам с положительным EV. Номинал сделки не больше $1, ордера не
+отправляются. `scripts/run_paper_markout_reprobe.py` позже заново читает
+публичный стакан и фиксирует markout.
+`scripts/analyze_money_readiness_snapshot.py` считает PnL сделки в
+долларах и `LCB = mean − 1,96·s/√n`. Гейт прохождения: `n ≥ 5`,
+`mean > 0`, `median ≥ 0`, `LCB ≥ 0`, просадка не больше $0,25, достаточная
+ёмкость, на один рынок или кандидата не больше 60% выборки.
 
-## What is closed
+**3. Kill-критерии** (`scripts/analyze_money_readiness_snapshot.py`):
 
-Do not continue the current alpha treadmill:
+- если по накопленной истории `n ≥ 10`, а среднее и LCB отрицательные,
+  набор paper-сделок по тем же кандидатам останавливается;
+- после финальной ограниченной проверки оставшихся семейств гипотез отчёт
+  рекомендует закрыть проект, если выполнены все условия: 0 пригодных кандидатов,
+  0 кандидатов с положительным edge, в пуле меньше 5 кандидатов, а линии
+  constraint-graph или same-venue фальсифицированы
+  (`_build_bounded_prediction_market_alpha_map_generation_package`).
 
-- cross-venue identity repair as a presumed hidden edge;
-- same-venue strict-FV/spread repair without new evidence;
-- liquidity-vacuum/spread-mean-reversion continuation without a new proof;
-- generic semantic/heuristic family expansion;
-- any route that treats blocked rows as latent alpha.
+Что было задано заранее: требование `LCB ≥ 0` записано 14.05, а гейт
+(`n ≥ 5`, `LCB ≥ 0` и остальные условия) реализован 16–17.05, до первых
+paper-результатов (вечер 17.05). Правило остановки при `n ≥ 10` добавлено
+в тот же вечер, уже после первой партии. Финальные kill-критерии оформлены
+в коде в день закрытия (19.05). Даты взяты из истории git.
 
-A blocked row is not an edge. Missing identity, missing provenance, stale quotes,
-wide spreads, missing fill replay, or negative paper LCB are blockers, not
-monetization evidence.
+## Результат
 
-## Future hypothesis rule
+| Показатель | Значение |
+|---|---|
+| Paper-сделок (2 партии по 5) | 10 |
+| Средний PnL на сделку, $ | −0,040 (−0,03977888) |
+| Медиана PnL, $ | −0,023 (−0,02313725) |
+| LCB 95%, $ | −0,066 (−0,06584117) |
+| Последняя партия (n = 5): среднее / LCB, $ | −0,052 / −0,099 |
+| Кандидатов с положительным edge после финальной проверки | 0 |
+| Пригодных кандидатов после финальной проверки | 0 |
 
-A future project may reuse this repository as a base only if it starts from a
-new pre-registered hypothesis with a bounded proof/disproof plan. Minimum bar:
+Paper-сделки открывались по кандидатам, у которых модельный EV после
+издержек был положительным. На бумаге этот EV не подтвердился: не
+выполнены условия `mean > 0`, `median ≥ 0`, `LCB ≥ 0` и лимит просадки
+(0,398 $ при лимите 0,25 $). Состав партий и исходный отбор кандидатов
+описаны в плане `docs/plans/2026-05-17-money-extraction-blocker-action-plan.md`,
+который остался в истории git (коммит `0e19180`).
 
-1. name the exogenous source of market error;
-2. collect point-in-time evidence without live trading;
-3. require executable CLOB quotes, fees, spread, slippage, min-size, freshness,
-   and capacity evidence;
-4. require at least 5 usable candidates;
-5. require positive after-cost EV and non-negative paper PnL LCB;
-6. kill the hypothesis if the bounded window fails.
+Источник чисел: [docs/closeout-report-2026-05-19.md](docs/closeout-report-2026-05-19.md),
+разделы «Final machine-readable state» и «Economic evidence». Те же
+значения используются как входные данные в тесте
+`tests/scripts/test_analyze_money_readiness_snapshot.py`. Сырые артефакты
+сделок (`paper-only-canary-execution-*.json`, `paper-markout-reprobe-*.json`)
+лежали на сервере в `data/observe/artifacts` и в репозиторий не попали,
+поэтому из репозитория эти числа заново не пересчитать.
 
-Until then, keep runtime closed:
+## Вердикт: edge нет, проект закрыт
 
-- `AI_SCREENER_LIVE_ENABLED=false`
-- `AI_SCREENER_KILL_SWITCH=true`
-- `AI_SCREENER_EXECUTOR_DRY_RUN=true`
-- no funded credentials in active runtime
-- no submit/order/cancel/approve/transfer path
+Кандидаты, которые по модели выглядели прибыльными после издержек, на
+бумаге дали отрицательный средний PnL и отрицательный LCB. Финальная
+проверка остальных семейств гипотез не дала ни одного пригодного
+кандидата. По заданным критериям проект закрыт.
+
+Вывод относится к этому подходу, этим данным и этому периоду. Он не
+доказывает, что edge на таких рынках не бывает вообще.
+
+## Структура репозитория
+
+```
+src/
+  run_cycle.py        один observe-only цикл (точка входа)
+  clients/ ingest/ venues/
+                      API Polymarket и Hyperliquid, нормализация рынков
+  signals/ strategies/ semantics/
+                      кандидаты, связи между рынками, разбор правил
+                      (LLM-разбор через DSPy опционален, extra `semantic`)
+  forecast/           модели вероятности и скоркарты
+  validation/         EV после издержек, калибровка, shadow PnL, LCB
+  sim/                симуляция исполнения, аллокация
+  agents/             координатор конвейера и правила допуска (обычный код)
+  live/               слой живого исполнения, выключен по умолчанию
+  reporting/          артефакты циклов и офлайн-отчёты
+                      (python -m src.reporting.<модуль>)
+scripts/              paper-сделки, markout, итоговый анализ, lint/test/build, секрет-скан
+deploy/               systemd-юниты и shell-скрипты observe-only сервиса
+tests/                pytest
+docs/                 methodology.md, closeout-report-2026-05-19.md
+```
+
+## Как запустить
+
+Нужны Python 3.11 или новее и Linux: код использует POSIX-блокировки
+файлов, а скрипты вызывают `flock` и `setsid`. На Windows запускайте
+через WSL.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+make check        # ruff + pytest + compileall
+```
+
+Один короткий цикл наблюдения (обращается к публичным API, ордера не
+отправляет) и итоговый анализ артефактов:
+
+```bash
+AI_SCREENER_OBSERVE_STORAGE_DIR=data/observe \
+AI_SCREENER_OBSERVE_MARKET_LIMIT=50 \
+AI_SCREENER_OBSERVE_DISCOVERY_LIMIT=500 \
+AI_SCREENER_OBSERVE_BOOK_PROBE_LIMIT=50 \
+  deploy/scripts/observe-only-cycle.sh --run
+
+.venv/bin/python scripts/analyze_money_readiness_snapshot.py \
+  --artifacts-dir data/observe/artifacts --pretty
+```
+
+Код написан с помощью LLM-агентов; постановка гипотезы, критерии и выводы — мои.
