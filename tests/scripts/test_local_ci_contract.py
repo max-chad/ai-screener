@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -7,12 +8,16 @@ LOCAL_CI = ROOT / "scripts" / "local_ci.sh"
 GITIGNORE = ROOT / ".gitignore"
 
 
-def test_ci_workflow_uses_self_hosted_runner_for_default_gate() -> None:
+def test_ci_workflow_isolates_pull_requests_and_keeps_the_local_gate() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    assert "runs-on: [self-hosted, Linux, X64, ai-screener-ci]" in workflow
+    gate, matrix = workflow.split("  local-audit-gates-full-matrix:", maxsplit=1)
+    assert "github.event_name == 'pull_request' && 'ubuntu-latest'" in gate
+    assert 'fromJSON(\'["self-hosted", "Linux", "X64", "ai-screener-ci"]\')' in gate
+    assert "runs-on: [self-hosted, Linux, X64, ai-screener-ci]" in matrix
     assert "./scripts/local_ci.sh" in workflow
-    assert "actions/upload-artifact@v4" in workflow
+    assert len(re.findall(r"uses: actions/upload-artifact@[a-f0-9]{40}\b", workflow)) == 2
+    assert workflow.count("persist-credentials: false") == workflow.count("uses: actions/checkout@") == 2
     assert "AI_SCREENER_LIVE_ENABLED: 'false'" in workflow
     assert "AI_SCREENER_EXECUTOR_DRY_RUN: 'true'" in workflow
     assert "AI_SCREENER_KILL_SWITCH: 'true'" in workflow
