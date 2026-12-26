@@ -341,9 +341,16 @@ def test_observe_only_run_emits_heartbeat_to_stderr_and_summary_to_stdout(
 ) -> None:
     script = ROOT / "deploy" / "scripts" / "observe-only-cycle.sh"
     fake_python = _write_fake_python_for_run_cycle(tmp_path)
+    # Freeze wall time without changing the host clock or the lock timestamp.
+    fake_date = tmp_path / "date"
+    fake_date.write_text(
+        '#!/bin/sh\nif [ "$1" = "+%s" ]; then echo 12345; else exec /bin/date "$@"; fi\n'
+    )
+    fake_date.chmod(0o755)
     env = os.environ.copy()
     env.update(
         {
+            "PATH": f"{tmp_path}{os.pathsep}{env['PATH']}",
             "AI_SCREENER_PYTHON_BIN": str(fake_python),
             "AI_SCREENER_OBSERVE_STORAGE_DIR": str(tmp_path / "storage"),
             "AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS": "1",

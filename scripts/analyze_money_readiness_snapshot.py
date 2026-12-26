@@ -9653,11 +9653,53 @@ def build_summary(artifacts_dir: Path) -> dict[str, Any]:
     }
 
 
+def _show_paper_example() -> None:
+    """Run the worked example from docs/methodology.md without reading any artifacts."""
+    rows = [
+        {
+            "candidate_key": f"example-{index}",
+            "market_id": f"example-{index}",
+            "post_run_review_status": "paper_fill_simulated",
+            "side": "buy",
+            "simulated_fill_price": 0.50,
+            "notional_usd": 1.0,
+            "capacity_notional_p10": 1.0,
+            "markout_price": quote,
+            "markout_window_seconds": 60,
+        }
+        for index, quote in enumerate((0.49, 0.51, 0.51, 0.51, 0.51), 1)
+    ]
+    review = _build_paper_pnl_lcb_review_package(
+        paper_canary_execution_evidence_package={
+            "bounded_paper_canary_evidence_ready": True,
+            "rows": rows,
+        }
+    )
+    print("Synthetic example | Five simulated entries, no network or orders")
+    print("Each entry uses $1 at $0.50. The next quote is observed after 60 seconds.")
+    print("Entry   Quote   Change in value (USD, before fees)")
+    for index, row in enumerate(rows, 1):
+        pnl = _paper_row_pnl(row)
+        if pnl is None:
+            raise ValueError(f"Cannot calculate example row {index}")
+        print(f"{index:>5}   {row['markout_price']:.2f}   {pnl:+.2f}")
+    print(f"Mean {review['mean_paper_pnl']:+.5f} | Median {review['median_paper_pnl']:+.5f} USD")
+    print(f"Lower bound {review['lower_confidence_bound']:+.5f} USD (minimum 0)")
+    if "paper_pnl_lcb_negative" in review["blockers"]:
+        print("STOP: the average is positive, but the lower bound is negative.")
+    print("This illustrates one decision rule. The historical study used different data.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Summarize current observe money-readiness blockers.")
-    parser.add_argument("--artifacts-dir", type=Path, default=Path("data/observe/artifacts"))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--artifacts-dir", type=Path, default=Path("data/observe/artifacts"))
+    source.add_argument("--demo", action="store_true", help="Explain the paper review on five synthetic entries offline.")
     parser.add_argument("--pretty", action="store_true")
     args = parser.parse_args()
+    if args.demo:
+        _show_paper_example()
+        return 0
     summary = build_summary(args.artifacts_dir)
     print(json.dumps(summary, ensure_ascii=False, indent=2 if args.pretty else None, sort_keys=True))
     return 0

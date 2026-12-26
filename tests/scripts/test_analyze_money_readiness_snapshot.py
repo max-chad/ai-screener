@@ -3,7 +3,23 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
+
+
+def test_offline_demo_reproduces_the_worked_example_without_installation(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[2] / "scripts" / "analyze_money_readiness_snapshot.py"
+    command = [sys.executable, "-B", "-I", "-S", str(script), "--demo"]
+    result = subprocess.run(command, cwd=tmp_path, check=True, text=True, capture_output=True, timeout=15)
+    assert "Synthetic example" in result.stdout
+    assert "Mean +0.01200 | Median +0.02000" in result.stdout
+    assert "Lower bound -0.00368" in result.stdout
+    assert "STOP:" in result.stdout
+    assert not list(tmp_path.iterdir())
+    conflict = subprocess.run(command + ["--artifacts-dir", "."], cwd=tmp_path, capture_output=True, timeout=15)
+    assert conflict.returncode == 2
+    assert not conflict.stdout
 
 
 def _load_module():

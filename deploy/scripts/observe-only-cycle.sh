@@ -370,13 +370,18 @@ print(json.dumps(payload, sort_keys=True))
 PY
 }
 
+monotonic_seconds() {
+  # Wall-clock corrections must not make progress jump backwards.
+  "$AI_SCREENER_PYTHON_BIN" -c 'import time; print(int(time.monotonic()))'
+}
+
 heartbeat_loop() {
   local stdout_path="$1"
   local child_pid="$2"
   local interval_seconds="$AI_SCREENER_OBSERVE_HEARTBEAT_INTERVAL_SECONDS"
-  local start_epoch
+  local started now
   local sleep_pid=""
-  start_epoch="$(date +%s)"
+  started="$(monotonic_seconds)"
 
   trap '[[ -n "$sleep_pid" ]] && kill "$sleep_pid" 2>/dev/null || true; exit 0' INT TERM
   while true; do
@@ -387,9 +392,8 @@ heartbeat_loop() {
     if ! kill -0 "$child_pid" 2>/dev/null; then
       return 0
     fi
-    local now_epoch
-    now_epoch="$(date +%s)"
-    emit_heartbeat "$stdout_path" "$child_pid" "$((now_epoch - start_epoch))"
+    now="$(monotonic_seconds)"
+    emit_heartbeat "$stdout_path" "$child_pid" "$((now - started))"
   done
 }
 
