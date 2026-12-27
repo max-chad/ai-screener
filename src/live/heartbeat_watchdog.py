@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -58,18 +59,28 @@ class HeartbeatWatchdog:
         reasons: list[str] = []
         level: HeartbeatLevel = "healthy"
 
-        heartbeat_due = False
-        if self._last_heartbeat_sent_at is not None:
-            heartbeat_due = (now_ts - self._last_heartbeat_sent_at) >= self.config.heartbeat_interval_seconds
+        observations = (self._last_heartbeat_sent_at, self._last_heartbeat_ack_at, self._last_channel_activity_at)
+        if not math.isfinite(now_ts) or any(
+            not math.isfinite(value) or value > now_ts for value in observations if value is not None
+        ):
+            reasons.append("heartbeat_clock_invalid")
+            level = "stale"
 
-        ack_pending = (
-            self._last_heartbeat_sent_at is not None
-            and (
+        heartbeat_due = False
+        ack_timed_out = False
+        if self._last_heartbeat_sent_at is not None:
+            send_age = now_ts - self._last_heartbeat_sent_at
+            heartbeat_due = send_age >= self.config.heartbeat_interval_seconds
+            ack_timed_out = send_age >= self.config.heartbeat_ack_timeout_seconds and (
                 self._last_heartbeat_ack_at is None
                 or self._last_heartbeat_ack_at < self._last_heartbeat_sent_at
             )
+        # If the sender stops, no new pending request will ever time out.
+        ack_expired = (
+            self._last_heartbeat_ack_at is not None
+            and now_ts - self._last_heartbeat_ack_at >= self.config.activity_stale_after_seconds
         )
-        if ack_pending and (now_ts - self._last_heartbeat_sent_at) >= self.config.heartbeat_ack_timeout_seconds:
+        if ack_expired or ack_timed_out:
             reasons.append("heartbeat_ack_stale")
             level = "stale"
 

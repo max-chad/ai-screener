@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -60,7 +61,7 @@ def test_observe_storage_cleanup_can_include_logs(tmp_path: Path) -> None:
 
     plan = build_observe_cleanup_plan(storage, include_logs=True)
 
-    assert [str(path.relative_to(storage)) for path in plan.files] == ["logs/observe-wide.log"]
+    assert plan.files == (logs / "observe-wide.log",)
 
 
 def test_observe_storage_cleanup_refuses_when_observe_process_active(tmp_path: Path) -> None:
@@ -69,6 +70,54 @@ def test_observe_storage_cleanup_refuses_when_observe_process_active(tmp_path: P
 
     with pytest.raises(RuntimeError, match="observe/run_cycle process is active"):
         cleanup_observe_storage(storage, active_process_checker=lambda: True)
+
+
+@pytest.mark.parametrize("status", [None, 2])
+def test_cleanup_refuses_apply_if_process_check_is_unavailable(tmp_path: Path, monkeypatch, status) -> None:
+    def failed_check(*args, **kwargs):
+        if status is None:
+            raise FileNotFoundError
+        return subprocess.CompletedProcess(args, status)
+
+    monkeypatch.setattr(subprocess, "run", failed_check)
+    sample = tmp_path / "example.jsonl"
+    sample.write_text("example", encoding="utf-8")
+    assert cleanup_observe_storage(tmp_path)["delete_count"] == 1
+    with pytest.raises(RuntimeError, match="process state"):
+        cleanup_observe_storage(tmp_path, dry_run=False)
+    assert sample.read_text(encoding="utf-8") == "example"
+
+
+def test_cleanup_preserves_writer_lock_and_refuses_apply(tmp_path: Path) -> None:
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    lock = artifacts / ".observe-cycle.lock"
+    lock.write_text("active", encoding="utf-8")
+    assert build_observe_cleanup_plan(tmp_path).files == ()
+    with pytest.raises(RuntimeError, match="lock exists"):
+        cleanup_observe_storage(tmp_path, dry_run=False, active_process_checker=lambda: False)
+    assert lock.read_text(encoding="utf-8") == "active"
+
+
+@pytest.mark.parametrize("alias", ["artifacts", "artifacts/example.json", "retention_cleanup_report.json"])
+def test_cleanup_rejects_linked_locations_before_deleting(tmp_path: Path, alias: str) -> None:
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    target = keep / "original.txt"
+    target.write_text("original", encoding="utf-8")
+    link = tmp_path / alias
+    link.parent.mkdir(exist_ok=True)
+    try:
+        link.symlink_to(keep if alias == "artifacts" else target, target_is_directory=alias == "artifacts")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    sample = tmp_path / "example.jsonl"
+    sample.write_text("example", encoding="utf-8")
+    with pytest.raises(ValueError, match="linked"):
+        cleanup_observe_storage(tmp_path, dry_run=False, active_process_checker=lambda: False)
+    assert target.read_text(encoding="utf-8") == "original"
+    assert sample.read_text(encoding="utf-8") == "example"
+    assert link.is_symlink()
 
 
 
